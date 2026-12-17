@@ -136,7 +136,12 @@ export function Toolbar({
             SFG
           </div>
           <div className="brand-text">
-            <span className="brand-title">SigFlow Sim</span>
+            <div className="brand-title-row">
+              <span className="brand-title">SigFlow Sim</span>
+              <span className="brand-version" title={`Version v${__APP_VERSION__}`}>
+                v{__APP_VERSION__}
+              </span>
+            </div>
             <span className="brand-sub">Block Diagram &amp; SFG Symbolic Solver</span>
           </div>
         </div>

@@ -12,8 +12,32 @@ server {
 
     location = /healthz {
         access_log off;
-        add_header Content-Type text/plain;
-        return 200 "ok\n";
+        default_type application/json;
+        add_header Cache-Control "no-store";
+        try_files /healthz.json =404;
+    }
+
+    location = /sigflow/healthz {
+        access_log off;
+        default_type application/json;
+        add_header Cache-Control "no-store";
+        try_files /healthz.json =404;
+    }
+
+    location = /sigflow {
+        return 301 /sigflow/;
+    }
+
+    location /sigflow/assets/ {
+        alias /usr/share/nginx/html/assets/;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    location /sigflow/ {
+        alias /usr/share/nginx/html/;
+        try_files $uri $uri/ /sigflow/index.html;
     }
 
     location /assets/ {

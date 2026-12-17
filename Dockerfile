@@ -5,12 +5,13 @@ WORKDIR /app
 
 RUN corepack enable
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml VERSION ./
 RUN pnpm install --frozen-lockfile
 
 COPY index.html tsconfig.json vite.config.ts ./
 COPY src ./src
-RUN pnpm run build
+RUN pnpm run build \
+ && printf '{"status":"ok","name":"SigFlow Sim","slug":"sigflow","version":"%s"}\n' "$(tr -d '\r\n' < VERSION)" > dist/healthz.json
 
 FROM nginx:1.27-alpine AS runner
 
