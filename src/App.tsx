@@ -26,6 +26,12 @@ import {
   swapInputOutputRoles,
   toggleEdgeWireOrBlock
 } from './utils/graphOps';
+import {
+  type SelectionSet,
+  alignSelectedNodes,
+  deleteSelection,
+  emptySelection
+} from './utils/selection';
 
 type ActiveTab = 'edit' | 'reduction' | 'mason';
 type SheetState = 'minimized' | 'half' | 'expanded';
@@ -106,8 +112,19 @@ export default function App() {
   const [mode, setMode] = useState<ToolMode>('select');
   const [activeTab, setActiveTab] = useState<ActiveTab>('edit');
   const [sheetState, setSheetState] = useState<SheetState>('minimized');
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<SelectionSet>(emptySelection);
+
+  const selectOnlyNode = useCallback((nodeId: string | null) => {
+    setSelection(nodeId ? { nodeIds: new Set([nodeId]), edgeIds: new Set() } : emptySelection());
+  }, []);
+
+  const selectOnlyEdge = useCallback((edgeId: string | null) => {
+    setSelection(edgeId ? { nodeIds: new Set(), edgeIds: new Set([edgeId]) } : emptySelection());
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelection(emptySelection());
+  }, []);
 
   const [reductionStepIdx, setReductionStepIdx] = useState(0);
   const [reductionPhase, setReductionPhase] = useState<'before' | 'after'>('after');
@@ -312,8 +329,7 @@ export default function App() {
     if (!preset) return;
     const next = cloneGraph(preset.graph);
     commitGraph(next, preset.id);
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
+    clearSelection();
     setReductionStepIdx(0);
     setReductionPhase('after');
     setMasonSelection({ kind: 'all' });
@@ -324,8 +340,7 @@ export default function App() {
   const handleNewBlank = () => {
     const blank = createBlankGraph();
     commitGraph(blank, 'blank');
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
+    clearSelection();
     setReductionStepIdx(0);
     setReductionPhase('after');
     setReductionPlaying(false);
@@ -337,24 +352,21 @@ export default function App() {
   const handleSpawnNodeAt = (x: number, y: number) => {
     const res = spawnNodeOnCanvas(graph, x, y);
     commitGraph(res.graph);
-    setSelectedNodeId(res.createdNodeId);
-    setSelectedEdgeId(null);
+    selectOnlyNode(res.createdNodeId);
     setStatusMessage(`Added node ${res.label}`);
   };
 
   const handleSpawnBlockAt = (x: number, y: number) => {
     const res = spawnBlockOnCanvas(graph, x, y);
     commitGraph(res.graph);
-    setSelectedNodeId(null);
-    setSelectedEdgeId(res.createdEdgeId);
+    selectOnlyEdge(res.createdEdgeId);
     setStatusMessage(`Spawned block ${res.gain}`);
   };
 
   const handleSpawnSumAt = (x: number, y: number) => {
     const res = spawnSummingJunction(graph, x, y);
     commitGraph(res.graph);
-    setSelectedNodeId(res.createdNodeId);
-    setSelectedEdgeId(null);
+    selectOnlyNode(res.createdNodeId);
     setStatusMessage(`Added summing junction ${res.label} (⊕)`);
   };
 
@@ -374,8 +386,7 @@ export default function App() {
     const res = expandNodeToBlock(graph, nodeId);
     if (!res) return;
     commitGraph(res.graph);
-    setSelectedNodeId(null);
-    setSelectedEdgeId(res.createdEdgeId);
+    selectOnlyEdge(res.createdEdgeId);
     setStatusMessage(`Expanded node into block ${res.gain}`);
   };
 
@@ -383,8 +394,7 @@ export default function App() {
     const res = collapseBlockToNode(graph, edgeId);
     if (!res) return;
     commitGraph(res.graph);
-    setSelectedEdgeId(null);
-    setSelectedNodeId(res.survivingNodeId);
+    selectOnlyNode(res.survivingNodeId);
     setStatusMessage('Collapsed block into node');
   };
 
@@ -446,8 +456,7 @@ export default function App() {
       edges: [...graph.edges.filter((e) => e.id !== edgeId), eA, eB]
     };
     commitGraph(next);
-    setSelectedNodeId(null);
-    setSelectedEdgeId(eB.id);
+    selectOnlyEdge(eB.id);
     setStatusMessage(`Inserted ${newNode.label} along branch`);
   };
 
@@ -461,8 +470,7 @@ export default function App() {
     };
     const next = { ...graph, edges: [...graph.edges, nextEdge] };
     commitGraph(next);
-    setSelectedNodeId(null);
-    setSelectedEdgeId(id);
+    selectOnlyEdge(id);
     setStatusMessage('Added branch');
     return id;
   };
@@ -495,10 +503,15 @@ export default function App() {
         edges: graph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId)
       };
       commitGraph(next);
-      if (selectedNodeId === nodeId) setSelectedNodeId(null);
+      setSelection((prev) => {
+        if (!prev.nodeIds.has(nodeId)) return prev;
+        const nodeIds = new Set(prev.nodeIds);
+        nodeIds.delete(nodeId);
+        return { nodeIds, edgeIds: new Set(prev.edgeIds) };
+      });
       setStatusMessage('Deleted node');
     },
-    [commitGraph, graph, selectedNodeId]
+    [commitGraph, graph]
   );
 
   const handleUpdateEdgeGain = (edgeId: string, gain: string) => {
@@ -572,10 +585,103 @@ export default function App() {
         edges: graph.edges.filter((e) => e.id !== edgeId)
       };
       commitGraph(next);
-      if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+      setSelection((prev) => {
+        if (!prev.edgeIds.has(edgeId)) return prev;
+        const edgeIds = new Set(prev.edgeIds);
+        edgeIds.delete(edgeId);
+        return { nodeIds: new Set(prev.nodeIds), edgeIds };
+      });
       setStatusMessage('Deleted branch');
     },
-    [commitGraph, graph, selectedEdgeId]
+    [commitGraph, graph]
+  );
+
+  const handleDeleteSelection = useCallback(() => {
+    if (selection.nodeIds.size === 0 && selection.edgeIds.size === 0) return;
+    const next = deleteSelection(graph, selection);
+    commitGraph(next);
+    clearSelection();
+    setStatusMessage(
+      `Deleted ${selection.nodeIds.size} node(s) and ${selection.edgeIds.size} block(s)`
+    );
+  }, [clearSelection, commitGraph, graph, selection]);
+
+  const handleBatchSetLinear = useCallback(
+    (linear: boolean) => {
+      if (selection.nodeIds.size === 0) return;
+      const nextNodes = graph.nodes.map((n) =>
+        selection.nodeIds.has(n.id) ? { ...n, linear } : { ...n }
+      );
+      commitGraph({ ...graph, nodes: nextNodes });
+      setStatusMessage(
+        `Set ${selection.nodeIds.size} node(s) to ${linear ? 'Linear Spine' : 'Free 2D'}`
+      );
+    },
+    [commitGraph, graph, selection.nodeIds]
+  );
+
+  const handleBatchAlign = useCallback(
+    (kind: 'horizontal' | 'vertical' | 'distribute-x') => {
+      if (selection.nodeIds.size < 2) return;
+      const next = alignSelectedNodes(graph, selection.nodeIds, kind);
+      commitGraph(next);
+      setStatusMessage(
+        kind === 'horizontal'
+          ? 'Aligned selected nodes horizontally'
+          : kind === 'vertical'
+            ? 'Aligned selected nodes vertically'
+            : 'Distributed selected nodes evenly'
+      );
+    },
+    [commitGraph, graph, selection.nodeIds]
+  );
+
+  const handleBatchFlipSigns = useCallback(() => {
+    if (selection.edgeIds.size === 0) return;
+    const nextEdges = graph.edges.map((e) =>
+      selection.edgeIds.has(e.id) ? { ...e, gain: flipEdgeGainSign(e.gain) } : { ...e }
+    );
+    commitGraph({ ...graph, edges: nextEdges });
+    setStatusMessage(`Flipped sign on ${selection.edgeIds.size} selected block(s)`);
+  }, [commitGraph, graph, selection.edgeIds]);
+
+  const handleBatchAutoRoute = useCallback(() => {
+    if (selection.edgeIds.size === 0) return;
+    const nextEdges = graph.edges.map((e) =>
+      selection.edgeIds.has(e.id)
+        ? { ...e, manualCurve: undefined, curveOffset: undefined }
+        : { ...e }
+    );
+    commitGraph({ ...graph, edges: nextEdges });
+    setStatusMessage(`Auto-routed ${selection.edgeIds.size} selected block(s)`);
+  }, [commitGraph, graph, selection.edgeIds]);
+
+  const handleSelectAll = useCallback(() => {
+    setSelection({
+      nodeIds: new Set(graph.nodes.map((n) => n.id)),
+      edgeIds: new Set(graph.edges.map((e) => e.id))
+    });
+    setStatusMessage(`Selected all ${graph.nodes.length} nodes and ${graph.edges.length} blocks`);
+  }, [graph.edges, graph.nodes]);
+
+  const handleNudgeSelection = useCallback(
+    (dx: number, dy: number) => {
+      const targetNodeIds = new Set(selection.nodeIds);
+      if (targetNodeIds.size === 0 && selection.edgeIds.size > 0) {
+        for (const e of graph.edges) {
+          if (selection.edgeIds.has(e.id)) {
+            targetNodeIds.add(e.source);
+            targetNodeIds.add(e.target);
+          }
+        }
+      }
+      if (targetNodeIds.size === 0) return;
+      const nextNodes = graph.nodes.map((n) =>
+        targetNodeIds.has(n.id) ? { ...n, x: Math.round(n.x + dx), y: Math.round(n.y + dy) } : { ...n }
+      );
+      commitGraph({ ...graph, nodes: nextNodes });
+    },
+    [commitGraph, graph, selection.edgeIds, selection.nodeIds]
   );
 
   const handleAutoLayout = () => {
@@ -587,8 +693,7 @@ export default function App() {
 
   const handleImportGraph = (imported: SFGGraph, sourceLabel: string) => {
     commitGraph(imported, 'custom');
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
+    clearSelection();
     setReductionStepIdx(0);
     setReductionPhase('after');
     setMasonSelection({ kind: 'all' });
@@ -618,6 +723,7 @@ export default function App() {
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
 
       if (e.key === 'Escape') {
+        clearSelection();
         setMode('select');
         setMasonSelection({ kind: 'all' });
         return;
@@ -625,6 +731,11 @@ export default function App() {
 
       if (inInput) return;
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && activeTab === 'edit') {
+        e.preventDefault();
+        handleSelectAll();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -639,6 +750,7 @@ export default function App() {
 
       const k = e.key.toLowerCase();
       if (k === 'v') setMode('select');
+      else if (k === 'h') setMode('pan');
       else if (k === 'n') setMode('add-node');
       else if (k === 's' && viewMode === 'block') setMode('add-sum');
       else if (k === 'b') setMode('add-edge');
@@ -646,13 +758,37 @@ export default function App() {
       else if (k === 'p') setPhysicsEnabled((p) => !p);
       else if (k === 'f') canvasRef.current?.fitView();
       else if ((e.key === 'Delete' || e.key === 'Backspace') && activeTab === 'edit') {
-        if (selectedEdgeId) handleDeleteEdge(selectedEdgeId);
-        else if (selectedNodeId) handleDeleteNode(selectedNodeId);
+        handleDeleteSelection();
+      } else if (
+        activeTab === 'edit' &&
+        (selection.nodeIds.size > 0 || selection.edgeIds.size > 0) &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 24 : 8;
+        if (e.key === 'ArrowUp') handleNudgeSelection(0, -step);
+        else if (e.key === 'ArrowDown') handleNudgeSelection(0, step);
+        else if (e.key === 'ArrowLeft') handleNudgeSelection(-step, 0);
+        else if (e.key === 'ArrowRight') handleNudgeSelection(step, 0);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, handleDeleteEdge, handleDeleteNode, redo, selectedEdgeId, selectedNodeId, undo, viewMode]);
+  }, [
+    activeTab,
+    clearSelection,
+    handleDeleteSelection,
+    handleNudgeSelection,
+    handleSelectAll,
+    redo,
+    selection.edgeIds.size,
+    selection.nodeIds.size,
+    undo,
+    viewMode
+  ]);
 
   const currentReductionStep =
     reductionResult.ok && reductionResult.steps.length > 0
@@ -676,14 +812,17 @@ export default function App() {
     return buildMasonHighlight(masonResult, masonSelection);
   }, [activeTab, masonResult, masonSelection]);
 
-  const selectedNode = useMemo(
-    () => graph.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [graph.nodes, selectedNodeId]
-  );
-  const selectedEdge = useMemo(
-    () => graph.edges.find((e) => e.id === selectedEdgeId) ?? null,
-    [graph.edges, selectedEdgeId]
-  );
+  const selectedNode = useMemo(() => {
+    if (selection.nodeIds.size !== 1 || selection.edgeIds.size !== 0) return null;
+    const onlyId = Array.from(selection.nodeIds)[0];
+    return graph.nodes.find((n) => n.id === onlyId) ?? null;
+  }, [graph.nodes, selection]);
+
+  const selectedEdge = useMemo(() => {
+    if (selection.edgeIds.size !== 1 || selection.nodeIds.size !== 0) return null;
+    const onlyId = Array.from(selection.edgeIds)[0];
+    return graph.edges.find((e) => e.id === onlyId) ?? null;
+  }, [graph.edges, selection]);
 
   const cycleSheetState = () => {
     setSheetState((s) => (s === 'minimized' ? 'half' : s === 'half' ? 'expanded' : 'minimized'));
@@ -753,16 +892,13 @@ export default function App() {
             physicsEnabled={physicsEnabled}
             editable={activeTab === 'edit'}
             mode={mode}
-            selectedNodeId={selectedNodeId}
-            selectedEdgeId={selectedEdgeId}
-            onSelectNode={(id) => {
-              setSelectedNodeId(id);
-              if (id) setSelectedEdgeId(null);
-            }}
-            onSelectEdge={(id) => {
-              setSelectedEdgeId(id);
-              if (id) setSelectedNodeId(null);
-            }}
+            selectedNodeIds={selection.nodeIds}
+            selectedEdgeIds={selection.edgeIds}
+            onSelectionChange={setSelection}
+            onDeleteSelection={handleDeleteSelection}
+            onBatchSetLinear={handleBatchSetLinear}
+            onBatchAlign={handleBatchAlign}
+            onBatchFlipSigns={handleBatchFlipSigns}
             onCommitNodesMove={(nodes) => commitGraph({ ...graph, nodes })}
             onAddAtCanvas={handleAddAtCanvas}
             onSplitEdge={handleSplitEdge}
@@ -892,6 +1028,14 @@ export default function App() {
                 viewMode={viewMode}
                 selectedNode={selectedNode}
                 selectedEdge={selectedEdge}
+                selectedNodeIds={selection.nodeIds}
+                selectedEdgeIds={selection.edgeIds}
+                onBatchSetLinear={handleBatchSetLinear}
+                onBatchAlign={handleBatchAlign}
+                onBatchFlipSigns={handleBatchFlipSigns}
+                onBatchAutoRoute={handleBatchAutoRoute}
+                onDeleteSelection={handleDeleteSelection}
+                onClearSelection={clearSelection}
                 onUpdateNode={handleUpdateNode}
                 onDeleteNode={handleDeleteNode}
                 onExpandNodeToBlock={handleExpandNodeToBlock}

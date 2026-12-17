@@ -36,6 +36,17 @@ import {
 import type { DiagramViewMode, SFGEdge, SFGGraph, SFGNode, StepHighlight } from '../types/graph';
 import { NODE_RADIUS, computeFitView } from '../utils/geometry';
 import { routeGraphEdges } from '../utils/routing';
+import {
+  type SelectionModifier,
+  type SelectionSet,
+  type WorldRect,
+  applySelectionModifier,
+  computeMarqueeHits,
+  emptySelection,
+  normalizeRect,
+  selectionCount,
+  toggleOrAddItem
+} from '../utils/selection';
 import { MathExpr } from './MathExpr';
 import type { ToolMode } from './Toolbar';
 
@@ -73,10 +84,13 @@ interface SFGCanvasProps {
   physicsEnabled: boolean;
   editable: boolean;
   mode: ToolMode;
-  selectedNodeId: string | null;
-  selectedEdgeId: string | null;
-  onSelectNode: (id: string | null) => void;
-  onSelectEdge: (id: string | null) => void;
+  selectedNodeIds: Set<string>;
+  selectedEdgeIds: Set<string>;
+  onSelectionChange: (next: SelectionSet) => void;
+  onDeleteSelection: () => void;
+  onBatchSetLinear: (linear: boolean) => void;
+  onBatchAlign: (kind: 'horizontal' | 'vertical' | 'distribute-x') => void;
+  onBatchFlipSigns: () => void;
   onCommitNodesMove: (nodes: SFGNode[]) => void;
   onAddAtCanvas: (x: number, y: number) => void;
   onSplitEdge: (edgeId: string, x: number, y: number) => void;
@@ -115,10 +129,13 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     physicsEnabled,
     editable,
     mode,
-    selectedNodeId,
-    selectedEdgeId,
-    onSelectNode,
-    onSelectEdge,
+    selectedNodeIds,
+    selectedEdgeIds,
+    onSelectionChange,
+    onDeleteSelection,
+    onBatchSetLinear,
+    onBatchAlign,
+    onBatchFlipSigns,
     onCommitNodesMove,
     onAddAtCanvas,
     onSplitEdge,
@@ -148,9 +165,43 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
   const [isPanning, setIsPanning] = useState(false);
+  const [spacePanning, setSpacePanning] = useState(false);
+  const [marqueeRect, setMarqueeRect] = useState<WorldRect | null>(null);
 
   const [inlineEdit, setInlineEdit] = useState<{ edgeId: string; value: string } | null>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
+  const suppressNextOverlayClickRef = useRef(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'BUTTON' ||
+          target.closest('dialog'))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setSpacePanning(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePanning(false);
+    };
+    const onBlur = () => setSpacePanning(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
 
   // Local live node state so 60/120fps drag/physics never triggers App/CAS/storage re-renders
   const [liveNodes, setLiveNodes] = useState<SFGNode[]>(graph.nodes);
@@ -198,6 +249,16 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   const dragRef = useRef<
     | { type: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
     | {
+        type: 'marquee';
+        startWX: number;
+        startWY: number;
+        curWX: number;
+        curWY: number;
+        modifier: SelectionModifier;
+        baseSelection: SelectionSet;
+        moved: boolean;
+      }
+    | {
         type: 'node';
         nodeId: string;
         startWX: number;
@@ -207,6 +268,15 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
         curWX: number;
         curWY: number;
         moved: boolean;
+      }
+    | {
+        type: 'multi-node';
+        startWX: number;
+        startWY: number;
+        origPositions: Map<string, { x: number; y: number }>;
+        moved: boolean;
+        fromOverlay?: boolean;
+        collapseOnClick?: { kind: 'node' | 'edge'; id: string };
       }
     | {
         type: 'curve';
@@ -471,10 +541,12 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
     if (inlineEdit) commitInlineEdit();
 
-    if (e.button === 1 || (e.button === 0 && (e.altKey || !editable || mode === 'select'))) {
-      if (e.target === svgRef.current) {
-        onSelectNode(null);
-        onSelectEdge(null);
+    if (
+      e.button === 1 ||
+      e.button === 2 ||
+      (e.button === 0 && (e.altKey || spacePanning || !editable || mode === 'pan'))
+    ) {
+      if (e.target === svgRef.current || e.button === 1 || e.button === 2 || spacePanning || mode === 'pan') {
         dragRef.current = {
           type: 'pan',
           startX: e.clientX,
@@ -488,13 +560,40 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       return;
     }
 
+    if (editable && mode === 'select' && e.button === 0 && e.target === svgRef.current) {
+      const pt = toWorld(e.clientX, e.clientY);
+      const modifier: SelectionModifier =
+        e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'add' : 'replace';
+      dragRef.current = {
+        type: 'marquee',
+        startWX: pt.x,
+        startWY: pt.y,
+        curWX: pt.x,
+        curWY: pt.y,
+        modifier,
+        baseSelection: {
+          nodeIds: new Set(selectedNodeIds),
+          edgeIds: new Set(selectedEdgeIds)
+        },
+        moved: false
+      };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
     if (editable && (mode === 'add-node' || mode === 'add-sum') && e.button === 0 && e.target === svgRef.current) {
       const pt = toWorld(e.clientX, e.clientY);
       onAddAtCanvas(Math.round(pt.x), Math.round(pt.y));
     }
   };
 
+  const getModifier = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): SelectionModifier =>
+    e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'add' : 'replace';
+
   const handleNodePointerDown = (e: React.PointerEvent, node: SFGNode) => {
+    if (e.button === 1 || e.button === 2 || spacePanning || mode === 'pan') {
+      return;
+    }
     e.stopPropagation();
     if (e.pointerType === 'touch' && activeTouchesRef.current.size >= 1) {
       // Allow 2-finger pinch even if 2nd finger lands on a node
@@ -513,8 +612,14 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
     if (inlineEdit) commitInlineEdit();
 
+    const mod = getModifier(e);
+    const currentSel: SelectionSet = {
+      nodeIds: new Set(selectedNodeIds),
+      edgeIds: new Set(selectedEdgeIds)
+    };
+
     if (!editable) {
-      onSelectNode(node.id);
+      onSelectionChange(toggleOrAddItem(currentSel, 'node', node.id, mod));
       return;
     }
 
@@ -523,7 +628,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       return;
     }
 
-    if (mode === 'add-edge' || (mode === 'select' && e.shiftKey)) {
+    if (mode === 'add-edge') {
       if (!pendingSourceId) {
         setPendingSourceId(node.id);
         setCursorWorld({ x: node.x, y: node.y });
@@ -531,19 +636,46 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
         const createdId = onAddEdge(pendingSourceId, node.id);
         setPendingSourceId(null);
         if (createdId) {
-          onSelectEdge(createdId);
+          onSelectionChange({ nodeIds: new Set(), edgeIds: new Set([createdId]) });
           setInlineEdit({ edgeId: createdId, value: viewMode === 'block' ? 'G1' : '1' });
         }
       }
       return;
     }
 
-    onSelectNode(node.id);
+    if (mod !== 'replace') {
+      onSelectionChange(toggleOrAddItem(currentSel, 'node', node.id, mod));
+      return;
+    }
+
     if (commitTimerRef.current !== null) {
       window.clearTimeout(commitTimerRef.current);
       commitTimerRef.current = null;
     }
+
     const pt = toWorld(e.clientX, e.clientY);
+    const totalSel = selectionCount(currentSel);
+
+    if (selectedNodeIds.has(node.id) && totalSel > 1) {
+      const origPositions = new Map<string, { x: number; y: number }>();
+      for (const n of liveNodesRef.current) {
+        if (selectedNodeIds.has(n.id)) {
+          origPositions.set(n.id, { x: n.x, y: n.y });
+        }
+      }
+      dragRef.current = {
+        type: 'multi-node',
+        startWX: pt.x,
+        startWY: pt.y,
+        origPositions,
+        moved: false,
+        collapseOnClick: { kind: 'node', id: node.id }
+      };
+      svgRef.current?.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    onSelectionChange({ nodeIds: new Set([node.id]), edgeIds: new Set() });
     dragRef.current = {
       type: 'node',
       nodeId: node.id,
@@ -560,6 +692,9 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   };
 
   const handleEdgePointerDown = (e: React.PointerEvent, edge: SFGEdge) => {
+    if (e.button === 1 || e.button === 2 || spacePanning || mode === 'pan') {
+      return;
+    }
     e.stopPropagation();
     if (inlineEdit) commitInlineEdit();
     if (editable && mode === 'delete') {
@@ -571,7 +706,48 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       onSplitEdge(edge.id, Math.round(pt.x), Math.round(pt.y));
       return;
     }
-    onSelectEdge(edge.id);
+    const mod = getModifier(e);
+    onSelectionChange(
+      toggleOrAddItem(
+        { nodeIds: new Set(selectedNodeIds), edgeIds: new Set(selectedEdgeIds) },
+        'edge',
+        edge.id,
+        mod
+      )
+    );
+  };
+
+  const startMultiDragFromEdge = (e: React.PointerEvent, edgeId: string) => {
+    e.stopPropagation();
+    if (!editable) return;
+    const movingIds = new Set<string>(selectedNodeIds);
+    if (movingIds.size === 0) {
+      for (const ed of graph.edges) {
+        if (selectedEdgeIds.has(ed.id)) {
+          movingIds.add(ed.source);
+          movingIds.add(ed.target);
+        }
+      }
+    }
+    if (movingIds.size === 0) return;
+
+    const pt = toWorld(e.clientX, e.clientY);
+    const origPositions = new Map<string, { x: number; y: number }>();
+    for (const n of liveNodesRef.current) {
+      if (movingIds.has(n.id)) {
+        origPositions.set(n.id, { x: n.x, y: n.y });
+      }
+    }
+    dragRef.current = {
+      type: 'multi-node',
+      startWX: pt.x,
+      startWY: pt.y,
+      origPositions,
+      moved: false,
+      fromOverlay: true,
+      collapseOnClick: { kind: 'edge', id: edgeId }
+    };
+    svgRef.current?.setPointerCapture(e.pointerId);
   };
 
   const startCurveDrag = (e: React.PointerEvent, edge: SFGEdge, initialCurve: number) => {
@@ -636,6 +812,39 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
       setView((v) => ({ ...v, panX: drag.origPanX + dx, panY: drag.origPanY + dy }));
+    } else if (drag.type === 'marquee') {
+      drag.curWX = pt.x;
+      drag.curWY = pt.y;
+      if (Math.hypot(drag.curWX - drag.startWX, drag.curWY - drag.startWY) * view.zoom > 4) {
+        drag.moved = true;
+      }
+      if (drag.moved) {
+        const rect = normalizeRect(drag.startWX, drag.startWY, drag.curWX, drag.curWY);
+        setMarqueeRect(rect);
+        const hits = computeMarqueeHits(
+          liveNodesRef.current,
+          routedEdges,
+          rect,
+          viewMode,
+          componentScale
+        );
+        onSelectionChange(applySelectionModifier(drag.baseSelection, hits, drag.modifier));
+      }
+    } else if (drag.type === 'multi-node') {
+      const dx = Math.round(pt.x - drag.startWX);
+      const dy = Math.round(pt.y - drag.startWY);
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+        drag.moved = true;
+      }
+      if (drag.moved) {
+        const nextNodes = liveNodesRef.current.map((n) => {
+          const orig = drag.origPositions.get(n.id);
+          return orig ? { ...n, x: orig.x + dx, y: orig.y + dy } : n;
+        });
+        liveNodesRef.current = nextNodes;
+        bodiesRef.current = syncPhysicsBodies(bodiesRef.current, nextNodes);
+        setLiveNodes(nextNodes);
+      }
     } else if (drag.type === 'node') {
       const nx = Math.round(drag.origX + (pt.x - drag.startWX));
       const ny = Math.round(drag.origY + (pt.y - drag.startWY));
@@ -656,6 +865,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     } else if (drag.type === 'curve') {
       if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 4) {
         drag.moved = true;
+        suppressNextOverlayClickRef.current = true;
       }
       if (!drag.moved) return;
 
@@ -709,7 +919,23 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       svgRef.current.releasePointerCapture(e.pointerId);
     }
 
-    if (drag.type === 'node' && drag.moved) {
+    if (drag.type === 'marquee') {
+      setMarqueeRect(null);
+      if (!drag.moved && drag.modifier === 'replace') {
+        onSelectionChange(emptySelection());
+      }
+    } else if (drag.type === 'multi-node') {
+      if (drag.moved) {
+        if (drag.fromOverlay) suppressNextOverlayClickRef.current = true;
+        bodiesRef.current = createPhysicsBodies(liveNodesRef.current);
+        spineYRef.current = computeSpineY(liveNodesRef.current);
+        onCommitNodesMoveRef.current(liveNodesRef.current);
+      } else if (drag.collapseOnClick && !drag.fromOverlay) {
+        onSelectionChange(
+          toggleOrAddItem(emptySelection(), drag.collapseOnClick.kind, drag.collapseOnClick.id, 'replace')
+        );
+      }
+    } else if (drag.type === 'node' && drag.moved) {
       const snapped = liveNodesRef.current.map((n) =>
         n.id === drag.nodeId ? { ...n, x: drag.curWX, y: drag.curWY } : n
       );
@@ -843,9 +1069,20 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   }, [liveNodes]);
 
   const pendingSource = pendingSourceId ? nodeMap.get(pendingSourceId) : null;
-  const selectedRouted = selectedEdgeId ? routedEdges.find((r) => r.edge.id === selectedEdgeId) : null;
+  const totalSelected = selectedNodeIds.size + selectedEdgeIds.size;
+  const singleNodeId =
+    selectedNodeIds.size === 1 && selectedEdgeIds.size === 0
+      ? Array.from(selectedNodeIds)[0]
+      : null;
+  const singleEdgeId =
+    selectedEdgeIds.size === 1 && selectedNodeIds.size === 0
+      ? Array.from(selectedEdgeIds)[0]
+      : null;
+  const selectedRouted = singleEdgeId
+    ? routedEdges.find((r) => r.edge.id === singleEdgeId) ?? null
+    : null;
   const inlineRouted = inlineEdit ? routedEdges.find((r) => r.edge.id === inlineEdit.edgeId) : null;
-  const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
+  const selectedNode = singleNodeId ? nodeMap.get(singleNodeId) ?? null : null;
 
   const overlayScale = Math.max(0.45, Math.min(2.6, view.zoom * componentScale));
 
@@ -854,7 +1091,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       id="sfg-canvas"
       ref={containerRef}
       style={{ '--overlay-scale': overlayScale.toFixed(3) } as React.CSSProperties}
-      className={`sfg-viewport ${editable && mode === 'add-node' ? 'mode-add-node' : ''} ${editable && mode === 'add-sum' ? 'mode-add-sum' : ''} ${isPanning ? 'mode-panning' : ''}`}
+      className={`sfg-viewport ${editable && mode === 'add-node' ? 'mode-add-node' : ''} ${editable && mode === 'add-sum' ? 'mode-add-sum' : ''} ${mode === 'pan' || spacePanning ? 'mode-pan' : ''} ${isPanning ? 'mode-panning' : ''}`}
     >
       {/* Top Canvas HUD */}
       <div className="canvas-hud-top">
@@ -975,6 +1212,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       <svg
         ref={svgRef}
         className="sfg-svg"
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -995,7 +1233,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
           {/* Routed Edges */}
           {routedEdges.map((r) => {
             const { edge, geom, arrowPoint, arrowAngleDeg } = r;
-            const isSel = editable && selectedEdgeId === edge.id;
+            const isSel = editable && selectedEdgeIds.has(edge.id);
             const hl = getEdgeHighlightClass(edge.id);
             const pathCls = [
               'sfg-edge-path',
@@ -1019,7 +1257,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                   onDoubleClick={(e) => {
                     e.stopPropagation();
                     if (editable) {
-                      onSelectEdge(edge.id);
+                      onSelectionChange({ nodeIds: new Set(), edgeIds: new Set([edge.id]) });
                       setInlineEdit({ edgeId: edge.id, value: edge.gain });
                     }
                   }}
@@ -1071,7 +1309,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
           {/* Nodes */}
           {liveNodes.map((node) => {
-            const isSel = editable && selectedNodeId === node.id;
+            const isSel = editable && selectedNodeIds.has(node.id);
             const isPending = pendingSourceId === node.id;
             const nhl = getNodeHighlightClass(node.id);
             const bv = nodeTopology.get(node.id)?.blockVisual ?? 'junction';
@@ -1195,6 +1433,16 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
               </g>
             );
           })}
+          {/* Marquee Selection Box */}
+          {marqueeRect && (
+            <rect
+              x={marqueeRect.minX}
+              y={marqueeRect.minY}
+              width={marqueeRect.maxX - marqueeRect.minX}
+              height={marqueeRect.maxY - marqueeRect.minY}
+              className="sfg-marquee-rect"
+            />
+          )}
         </g>
       </svg>
 
@@ -1207,7 +1455,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
           const sx = view.panX + anchorPos.x * view.zoom;
           const sy = view.panY + anchorPos.y * view.zoom;
-          const isSel = editable && selectedEdgeId === edge.id;
+          const isSel = editable && selectedEdgeIds.has(edge.id);
           const hl = getEdgeHighlightClass(edge.id);
 
           const baseCls = viewMode === 'block' ? 'sfg-block-box' : 'sfg-gain-pill';
@@ -1234,18 +1482,27 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
               title={
                 editable
                   ? viewMode === 'block'
-                    ? 'Tap to select · Drag to bend · Double-click to edit block'
-                    : 'Tap to select · Double-click to edit gain'
+                    ? 'Click to select · Shift add · Ctrl toggle · Drag to bend · Double-click to edit block'
+                    : 'Click to select · Shift add · Ctrl toggle · Double-click to edit gain'
                   : `Gain: ${edge.gain}`
               }
               onPointerDown={(e) => {
-                if (viewMode === 'block' && editable && mode === 'select') {
-                  onSelectEdge(edge.id);
-                  startCurveDrag(e, edge, effectiveCurve);
+                if (e.button === 1 || e.button === 2 || spacePanning || mode === 'pan') return;
+                if (editable && mode === 'select' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                  if (selectedEdgeIds.has(edge.id) && totalSelected > 1) {
+                    startMultiDragFromEdge(e, edge.id);
+                  } else if (viewMode === 'block') {
+                    startCurveDrag(e, edge, effectiveCurve);
+                  }
                 }
               }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (suppressNextOverlayClickRef.current) {
+                  suppressNextOverlayClickRef.current = false;
+                  return;
+                }
+                if (spacePanning || mode === 'pan') return;
                 if (editable && mode === 'delete') {
                   onDeleteEdge(edge.id);
                   return;
@@ -1255,12 +1512,20 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                   onSplitEdge(edge.id, Math.round(pt.x), Math.round(pt.y));
                   return;
                 }
-                onSelectEdge(edge.id);
+                const mod = getModifier(e);
+                onSelectionChange(
+                  toggleOrAddItem(
+                    { nodeIds: new Set(selectedNodeIds), edgeIds: new Set(selectedEdgeIds) },
+                    'edge',
+                    edge.id,
+                    mod
+                  )
+                );
               }}
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 if (editable) {
-                  onSelectEdge(edge.id);
+                  onSelectionChange({ nodeIds: new Set(), edgeIds: new Set([edge.id]) });
                   setInlineEdit({ edgeId: edge.id, value: edge.gain });
                 }
               }}
@@ -1368,8 +1633,70 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       {/* Bottom Canvas HUD */}
       <div className="canvas-hud-bottom">
         <div className="canvas-bottom-left">
+          {/* Multi-Selection Batch Action Bar */}
+          {editable && totalSelected >= 2 && !inlineEdit && (
+            <div className="selection-action-bar" role="group" aria-label="Multi-selection batch actions">
+              <span className="badge badge-axiom">
+                {selectedNodeIds.size} nodes · {selectedEdgeIds.size} blocks
+              </span>
+              {selectedNodeIds.size >= 2 && (
+                <button
+                  type="button"
+                  className="btn"
+                  title="Align selected nodes horizontally"
+                  onClick={() => onBatchAlign('horizontal')}
+                >
+                  <span>Align H</span>
+                </button>
+              )}
+              {selectedNodeIds.size >= 1 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onBatchSetLinear(true)}
+                  >
+                    <Lock size={12} aria-hidden="true" />
+                    <span>Linear</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onBatchSetLinear(false)}
+                  >
+                    <Unlock size={12} aria-hidden="true" />
+                    <span>Free</span>
+                  </button>
+                </>
+              )}
+              {selectedEdgeIds.size >= 1 && (
+                <button type="button" className="btn" onClick={onBatchFlipSigns}>
+                  <span>± Sign</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-danger"
+                aria-label="Delete selected items"
+                onClick={onDeleteSelection}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Delete</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="Clear selection"
+                title="Clear selection (Esc)"
+                onClick={() => onSelectionChange(emptySelection())}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           {/* Quick Touch/Click Selection Action Chip */}
-          {editable && (selectedNode || selectedRouted) && !inlineEdit && (
+          {editable && totalSelected === 1 && (selectedNode || selectedRouted) && !inlineEdit && (
             <div className="selection-action-bar" role="group" aria-label="Selected item actions">
               {selectedNode && (
                 <>
@@ -1466,9 +1793,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
           <div className="canvas-hint-chip">
             {editable
-              ? viewMode === 'block'
-                ? 'Block Diagram · Double-click block to edit · Drag nodes for elastic physics · Switch to SFG anytime'
-                : 'Signal Flow Graph · Double-click pill to edit · Shift+click nodes to connect'
+              ? 'Drag empty space to box-select · Shift add · Ctrl toggle · Space/Middle-drag to pan'
               : 'Solver preview mode · Switch to Inspector tab to edit'}
           </div>
         </div>

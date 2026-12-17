@@ -6,6 +6,7 @@ import {
   Download,
   FilePlus2,
   GitBranchPlus,
+  Hand,
   LayoutGrid,
   Maximize2,
   Minus,
@@ -24,7 +25,7 @@ import {
 import { useEffect, useRef } from 'react';
 import type { DiagramViewMode, PresetDefinition } from '../types/graph';
 
-export type ToolMode = 'select' | 'add-node' | 'add-sum' | 'add-edge' | 'delete';
+export type ToolMode = 'select' | 'pan' | 'add-node' | 'add-sum' | 'add-edge' | 'delete';
 
 interface ToolbarProps {
   viewMode: DiagramViewMode;
@@ -207,12 +208,22 @@ export function Toolbar({
               type="button"
               className="btn"
               aria-pressed={mode === 'select'}
-              aria-label="Select and move (V)"
-              title="Select & Move (V)"
+              aria-label="Select and box-marquee (V)"
+              title="Select, Drag & Box-Marquee (V)"
               onClick={() => onModeChange('select')}
             >
               <MousePointer2 size={15} aria-hidden="true" />
               <span>Select</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-icon"
+              aria-pressed={mode === 'pan'}
+              aria-label="Pan canvas (H or hold Space)"
+              title="Pan Canvas (H or hold Space)"
+              onClick={() => onModeChange('pan')}
+            >
+              <Hand size={15} aria-hidden="true" />
             </button>
             <button
               type="button"

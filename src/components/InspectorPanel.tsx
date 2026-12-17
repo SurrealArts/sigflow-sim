@@ -21,6 +21,14 @@ interface InspectorPanelProps {
   viewMode: DiagramViewMode;
   selectedNode: SFGNode | null;
   selectedEdge: SFGEdge | null;
+  selectedNodeIds: Set<string>;
+  selectedEdgeIds: Set<string>;
+  onBatchSetLinear: (linear: boolean) => void;
+  onBatchAlign: (kind: 'horizontal' | 'vertical' | 'distribute-x') => void;
+  onBatchFlipSigns: () => void;
+  onBatchAutoRoute: () => void;
+  onDeleteSelection: () => void;
+  onClearSelection: () => void;
   onUpdateNode: (
     nodeId: string,
     patch: Partial<Pick<SFGNode, 'label' | 'role' | 'linear' | 'nodeKind'>>
@@ -52,6 +60,14 @@ export function InspectorPanel({
   viewMode,
   selectedNode,
   selectedEdge,
+  selectedNodeIds,
+  selectedEdgeIds,
+  onBatchSetLinear,
+  onBatchAlign,
+  onBatchFlipSigns,
+  onBatchAutoRoute,
+  onDeleteSelection,
+  onClearSelection,
   onUpdateNode,
   onDeleteNode,
   onExpandNodeToBlock,
@@ -80,6 +96,109 @@ export function InspectorPanel({
 
   const hasInput = graph.nodes.some((n) => n.role === 'input');
   const hasOutput = graph.nodes.some((n) => n.role === 'output');
+  const totalSelected = selectedNodeIds.size + selectedEdgeIds.size;
+
+  if (totalSelected >= 2) {
+    return (
+      <div className="panel-stack">
+        <div className="card">
+          <div className="card-header">
+            <h2 className="card-title">Multi-Selection</h2>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <span className="badge badge-axiom">
+                {selectedNodeIds.size} nodes · {selectedEdgeIds.size} blocks
+              </span>
+              <button type="button" className="btn" onClick={onClearSelection}>
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <p className="step-desc" style={{ marginBottom: 10 }}>
+            Drag any selected node or block to move the entire group together. Hold <code>Shift</code>{' '}
+            to add or <code>Ctrl</code> to toggle items.
+          </p>
+
+          {selectedNodeIds.size >= 2 && (
+            <div className="field-group">
+              <span className="field-label">Alignment &amp; Layout</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onBatchAlign('horizontal')}
+                >
+                  <span>Align Horizontal</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onBatchAlign('vertical')}
+                >
+                  <span>Align Vertical</span>
+                </button>
+                {selectedNodeIds.size >= 3 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onBatchAlign('distribute-x')}
+                  >
+                    <span>Distribute Evenly</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {selectedNodeIds.size >= 1 && (
+            <div className="field-group" style={{ marginTop: 10 }}>
+              <span className="field-label">Linearity ({selectedNodeIds.size} nodes)</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onBatchSetLinear(true)}
+                >
+                  <Lock size={13} aria-hidden="true" />
+                  <span>Lock All Linear</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onBatchSetLinear(false)}
+                >
+                  <Unlock size={13} aria-hidden="true" />
+                  <span>Set All Free 2D</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {selectedEdgeIds.size >= 1 && (
+            <div className="field-group" style={{ marginTop: 10 }}>
+              <span className="field-label">Blocks / Branches ({selectedEdgeIds.size} selected)</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="btn" onClick={onBatchFlipSigns}>
+                  <span>Flip All Signs (±)</span>
+                </button>
+                <button type="button" className="btn" onClick={onBatchAutoRoute}>
+                  <Route size={13} aria-hidden="true" />
+                  <span>Auto-Route Selected</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div style={{ marginTop: 12 }}>
+            <button type="button" className="btn btn-danger" onClick={onDeleteSelection}>
+              <Trash2 size={14} aria-hidden="true" />
+              <span>Delete Selected (Del)</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (selectedNode) {
     const inDeg = graph.edges.filter((e) => e.target === selectedNode.id).length;
