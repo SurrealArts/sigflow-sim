@@ -553,6 +553,30 @@
   max-width: 100%;
 }
 
+.hud-step-badge {
+  font-variant-numeric: tabular-nums;
+  min-inline-size: 76px;
+  justify-content: center;
+}
+
+.hud-phase-badge {
+  min-inline-size: 84px;
+  justify-content: center;
+}
+
+.badge-will-reduce {
+  background: var(--danger-soft);
+  color: var(--danger-color);
+  border-color: color-mix(in srgb, var(--danger-color) 40%, transparent);
+}
+
+.hud-step-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+
 .canvas-hud-bottom {
   position: absolute;
   bottom: 10px;

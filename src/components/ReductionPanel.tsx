@@ -8,7 +8,7 @@ import {
   SkipBack,
   SkipForward
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { AxiomKind, ReductionResult } from '../types/graph';
 import { MathExpr } from './MathExpr';
 
@@ -17,6 +17,9 @@ interface ReductionPanelProps {
   isEquivalentToMason: boolean;
   activeStepIndex: number;
   phase: 'before' | 'after';
+  playing: boolean;
+  onTogglePlay: () => void;
+  onStopPlay: () => void;
   onSelectStep: (index: number) => void;
   onPhaseChange: (phase: 'before' | 'after') => void;
   onCopyLatex: (latex: string) => void;
@@ -40,27 +43,17 @@ export function ReductionPanel({
   isEquivalentToMason,
   activeStepIndex,
   phase,
+  playing,
+  onTogglePlay,
+  onStopPlay,
   onSelectStep,
   onPhaseChange,
   onCopyLatex
 }: ReductionPanelProps) {
-  const [playing, setPlaying] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const total = result.steps.length;
   const clampedIdx = Math.max(0, Math.min(activeStepIndex, Math.max(0, total - 1)));
-
-  useEffect(() => {
-    if (!playing || total <= 1) return;
-    const id = window.setInterval(() => {
-      if (clampedIdx >= total - 1) {
-        setPlaying(false);
-      } else {
-        onSelectStep(clampedIdx + 1);
-      }
-    }, 1500);
-    return () => window.clearInterval(id);
-  }, [playing, clampedIdx, total, onSelectStep]);
 
   if (!result.ok) {
     return (
@@ -116,7 +109,7 @@ export function ReductionPanel({
               aria-label="First step"
               aria-disabled={clampedIdx === 0}
               onClick={() => {
-                setPlaying(false);
+                onStopPlay();
                 onSelectStep(0);
               }}
             >
@@ -128,7 +121,7 @@ export function ReductionPanel({
               aria-label="Previous step"
               aria-disabled={clampedIdx === 0}
               onClick={() => {
-                setPlaying(false);
+                onStopPlay();
                 if (clampedIdx > 0) onSelectStep(clampedIdx - 1);
               }}
             >
@@ -138,10 +131,7 @@ export function ReductionPanel({
               type="button"
               className="btn"
               aria-label={playing ? 'Pause playback' : 'Play reduction steps'}
-              onClick={() => {
-                if (!playing && clampedIdx >= total - 1) onSelectStep(0);
-                setPlaying((p) => !p);
-              }}
+              onClick={onTogglePlay}
             >
               {playing ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
               <span>{playing ? 'Pause' : 'Play'}</span>
@@ -152,7 +142,7 @@ export function ReductionPanel({
               aria-label="Next step"
               aria-disabled={clampedIdx >= total - 1}
               onClick={() => {
-                setPlaying(false);
+                onStopPlay();
                 if (clampedIdx < total - 1) onSelectStep(clampedIdx + 1);
               }}
             >
@@ -164,7 +154,7 @@ export function ReductionPanel({
               aria-label="Last step"
               aria-disabled={clampedIdx >= total - 1}
               onClick={() => {
-                setPlaying(false);
+                onStopPlay();
                 onSelectStep(total - 1);
               }}
             >
@@ -177,7 +167,10 @@ export function ReductionPanel({
               type="button"
               className="btn"
               aria-pressed={phase === 'before'}
-              onClick={() => onPhaseChange('before')}
+              onClick={() => {
+                onStopPlay();
+                onPhaseChange('before');
+              }}
             >
               Before
             </button>
@@ -185,7 +178,10 @@ export function ReductionPanel({
               type="button"
               className="btn"
               aria-pressed={phase === 'after'}
-              onClick={() => onPhaseChange('after')}
+              onClick={() => {
+                onStopPlay();
+                onPhaseChange('after');
+              }}
             >
               After
             </button>
@@ -201,7 +197,7 @@ export function ReductionPanel({
             type="button"
             className={`step-card ${isActive ? 'active' : ''}`}
             onClick={() => {
-              setPlaying(false);
+              onStopPlay();
               onSelectStep(idx);
             }}
           >
@@ -209,7 +205,16 @@ export function ReductionPanel({
               <span className="step-title">
                 {idx === 0 ? 'Step 0' : `Step ${idx}`}: {step.title}
               </span>
-              <span className="badge badge-axiom">{AXIOM_LABELS[step.axiom]}</span>
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                {isActive && idx > 0 && (
+                  <span
+                    className={`badge ${phase === 'before' ? 'badge-will-reduce' : 'badge-verified'}`}
+                  >
+                    {phase === 'before' ? 'Will Reduce' : 'Reduced'}
+                  </span>
+                )}
+                <span className="badge badge-axiom">{AXIOM_LABELS[step.axiom]}</span>
+              </div>
             </div>
             <p className="step-desc">{step.description}</p>
             <div className="math-box" style={{ marginBottom: 6 }}>

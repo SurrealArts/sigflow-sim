@@ -859,13 +859,36 @@ function computeSmartCurveOffsetSFG(
 
   const obstacles = allNodes.filter((n) => n.id !== source.id && n.id !== target.id);
 
+  // Check if any intermediate obstacle blocks the straight chord
+  let chordBlocked = false;
+  for (const w of obstacles) {
+    const proj = (w.x - source.x) * ux + (w.y - source.y) * uy;
+    if (proj > 10 && proj < dist - 10) {
+      const perp = Math.abs((w.x - source.x) * nx + (w.y - source.y) * ny);
+      if (perp < 54) {
+        chordBlocked = true;
+        break;
+      }
+    }
+  }
+
+  // Forward single branches with a clear chord stay straight (0), even when a reverse feedback edge exists
+  const isForward = dx > 10;
+  if (isForward && !chordBlocked) {
+    return 0;
+  }
+
   const candidateSet = new Set<number>();
   if (prevOffset !== undefined) candidateSet.add(prevOffset);
   if (revDir.length > 0) {
-    for (const c of [48, -48, 92, -92, 145, -145, 210, -210]) candidateSet.add(c);
+    for (const c of [56, -56, 84, -84, 128, -128, 185, -185]) candidateSet.add(c);
   } else {
     for (const c of [0, -72, 72, -128, 128, -185, 185, -250, 250, -320, 320]) candidateSet.add(c);
   }
+
+  const isFeedback = target.x < source.x - 10;
+  const isLocalVerticalPair = Math.abs(dx) < 36 && revDir.length > 0;
+  const envelopeReach = isLocalVerticalPair ? 62 : Math.max(145, dist * 0.45);
 
   let minDw = Infinity;
   let maxDw = -Infinity;
@@ -873,10 +896,12 @@ function computeSmartCurveOffsetSFG(
   for (const w of obstacles) {
     const proj = (w.x - source.x) * ux + (w.y - source.y) * uy;
     if (proj >= -40 && proj <= dist + 40) {
-      hasMidObstacle = true;
       const dw = (w.x - midX) * nx + (w.y - midY) * ny;
-      minDw = Math.min(minDw, dw);
-      maxDw = Math.max(maxDw, dw);
+      if (Math.abs(dw) <= envelopeReach) {
+        hasMidObstacle = true;
+        minDw = Math.min(minDw, dw);
+        maxDw = Math.max(maxDw, dw);
+      }
     }
   }
   if (hasMidObstacle) {
@@ -887,8 +912,7 @@ function computeSmartCurveOffsetSFG(
     candidateSet.add(Math.round(2 * (minDw - pad - 48)));
   }
 
-  const clearance = 76;
-  const isFeedback = target.x < source.x - 10;
+  const clearance = isLocalVerticalPair ? 52 : 76;
   const isFeedforwardSkip = target.x > source.x + 10 && hasMidObstacle;
   const straddlesBothSides = hasMidObstacle && minDw < -30 && maxDw > 30;
 
@@ -1035,6 +1059,11 @@ export function routeGraphEdges(
     return da - db;
   });
 
+  const graphCenterY =
+    graph.nodes.length > 0
+      ? graph.nodes.reduce((acc, n) => acc + n.y, 0) / graph.nodes.length
+      : 260;
+
   const byId = new Map<string, RoutedEdge>();
 
   for (const edge of ordered) {
@@ -1108,7 +1137,24 @@ export function routeGraphEdges(
       );
 
       const geom = computeEdgeGeometry(src, tgt, effectiveCurve, NODE_RADIUS, NODE_RADIUS);
-      const anchorPos: Point = { x: geom.labelPoint.x, y: geom.labelPoint.y };
+      let anchorPos: Point = { x: geom.labelPoint.x, y: geom.labelPoint.y };
+
+      // For straight diagonal SFG branches (e.g. Bridge Network G1, G2, G5, G6),
+      // place gain pills on the outside of the graph's vertical centroid to keep interior clean.
+      if (effectiveCurve === 0 && Math.abs(tgt.y - src.y) >= 24) {
+        const dx = tgt.x - src.x;
+        const dy = tgt.y - src.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const nx = -dy / dist;
+        const ny = dx / dist;
+        const midY = (src.y + tgt.y) / 2;
+        const wantDown = midY > graphCenterY;
+        const sign = (wantDown && ny >= 0) || (!wantDown && ny <= 0) ? 1 : -1;
+        anchorPos = {
+          x: geom.arrowPoint.x + nx * sign * 22,
+          y: geom.arrowPoint.y + ny * sign * 22
+        };
+      }
 
       routedMidpoints.push({ x: geom.arrowPoint.x, y: geom.arrowPoint.y });
 

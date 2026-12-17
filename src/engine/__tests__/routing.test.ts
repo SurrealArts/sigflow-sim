@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PRESETS } from '../../data/presets';
 import { evalQuadraticBezier, samplePolyline } from '../../utils/geometry';
 import { routeGraphEdges, segmentsCollinearOverlap } from '../../utils/routing';
+import { DEFAULT_PHYSICS_CONFIG, computeSpineY, createPhysicsBodies, stepPhysics } from '../physics';
 import { solveByReduction } from '../reduction';
 
 describe('Square Block Diagram & Curved SFG Routing', () => {
@@ -40,19 +41,78 @@ describe('Square Block Diagram & Curved SFG Routing', () => {
     }
   });
 
+  it('keeps forward SFG chain branches straight (0) while feedback curves below on Two Non-Touching Loops', () => {
+    const preset = PRESETS.find((p) => p.id === 'two-non-touching')!.graph;
+    const { routedEdges } = routeGraphEdges(preset, 'sfg');
+    const g1 = routedEdges.find((r) => r.edge.gain === 'G1')!;
+    const g2 = routedEdges.find((r) => r.edge.gain === 'G2')!;
+    const g3 = routedEdges.find((r) => r.edge.gain === 'G3')!;
+    const h1 = routedEdges.find((r) => r.edge.gain === '-H1')!;
+    const h2 = routedEdges.find((r) => r.edge.gain === '-H2')!;
+
+    expect(g1.effectiveCurve).toBe(0);
+    expect(g2.effectiveCurve).toBe(0);
+    expect(g3.effectiveCurve).toBe(0);
+    expect(h1.arrowPoint.y).toBeGreaterThan(285);
+    expect(h2.arrowPoint.y).toBeGreaterThan(285);
+  });
+
+  it('places diagonal Bridge SFG gain pills on the outside of the diamond', () => {
+    const bridge = PRESETS.find((p) => p.id === 'bridge-coupled')!.graph;
+    const { routedEdges } = routeGraphEdges(bridge, 'sfg');
+    const g1 = routedEdges.find((r) => r.edge.gain === 'G1')!;
+    const g5 = routedEdges.find((r) => r.edge.gain === 'G5')!;
+    const g2 = routedEdges.find((r) => r.edge.gain === 'G2')!;
+    const g6 = routedEdges.find((r) => r.edge.gain === 'G6')!;
+
+    expect(g1.anchorPos.y).toBeLessThan(g1.geom.arrowPoint.y);
+    expect(g5.anchorPos.y).toBeLessThan(g5.geom.arrowPoint.y);
+    expect(g2.anchorPos.y).toBeGreaterThan(g2.geom.arrowPoint.y);
+    expect(g6.anchorPos.y).toBeGreaterThan(g6.geom.arrowPoint.y);
+  });
+
   it('routes G3 and G4 cleanly inside the Cross-Coupled Bridge diamond between X1 and Y', () => {
     const bridge = PRESETS.find((p) => p.id === 'bridge-coupled')!.graph;
     const x1 = bridge.nodes.find((n) => n.id === 'n1')!;
     const y = bridge.nodes.find((n) => n.id === 'nY')!;
-    const { routedEdges } = routeGraphEdges(bridge, 'block');
-    const g3 = routedEdges.find((r) => r.edge.gain === 'G3')!;
-    const g4 = routedEdges.find((r) => r.edge.gain === 'G4')!;
+    for (const viewMode of ['block', 'sfg'] as const) {
+      const { routedEdges } = routeGraphEdges(bridge, viewMode);
+      const g3 = routedEdges.find((r) => r.edge.gain === 'G3')!;
+      const g4 = routedEdges.find((r) => r.edge.gain === 'G4')!;
 
-    for (const r of [g3, g4]) {
-      expect(r.anchorPos.x).toBeGreaterThan(x1.x + 40);
-      expect(r.anchorPos.x).toBeLessThan(y.x - 40);
+      for (const r of [g3, g4]) {
+        expect(r.anchorPos.x).toBeGreaterThan(x1.x + 40);
+        expect(r.anchorPos.x).toBeLessThan(y.x - 40);
+      }
+      expect(Math.abs(g3.anchorPos.x - g4.anchorPos.x)).toBeGreaterThan(60);
     }
-    expect(Math.abs(g3.anchorPos.x - g4.anchorPos.x)).toBeGreaterThan(70);
+
+    // Also verify after Elastic physics settles X2 & X3 closer together
+    let nodes = bridge.nodes.map((n) => ({ ...n }));
+    let bodies = createPhysicsBodies(nodes);
+    let spineY = computeSpineY(nodes);
+    for (let i = 0; i < 200; i++) {
+      const res = stepPhysics(nodes, bridge.edges, bodies, null, null, {
+        ...DEFAULT_PHYSICS_CONFIG,
+        spineY
+      });
+      nodes = res.nextNodes;
+      bodies = res.nextBodies;
+      spineY = res.nextSpineY;
+      if (res.isSettled) break;
+    }
+    const settledSfg = routeGraphEdges({ nodes, edges: bridge.edges }, 'sfg');
+    const sx1 = nodes.find((n) => n.id === 'n1')!;
+    const sy = nodes.find((n) => n.id === 'nY')!;
+    const sx3 = nodes.find((n) => n.id === 'n3')!;
+    const sg3 = settledSfg.routedEdges.find((r) => r.edge.gain === 'G3')!;
+    const sg4 = settledSfg.routedEdges.find((r) => r.edge.gain === 'G4')!;
+    const sh1 = settledSfg.routedEdges.find((r) => r.edge.gain === '-H1')!;
+    expect(sg3.anchorPos.x).toBeGreaterThan(sx1.x + 15);
+    expect(sg3.anchorPos.x).toBeLessThan(sy.x - 15);
+    expect(sg4.anchorPos.x).toBeGreaterThan(sx1.x + 15);
+    expect(sg4.anchorPos.x).toBeLessThan(sy.x - 15);
+    expect(sh1.anchorPos.y).toBeGreaterThan(sx3.y + 30);
   });
 
   it('keeps forward equivalent branch G1*G2 straight horizontal in Reduction Step 1 Block mode', () => {

@@ -89,6 +89,7 @@ export default function App() {
 
   const [reductionStepIdx, setReductionStepIdx] = useState(0);
   const [reductionPhase, setReductionPhase] = useState<'before' | 'after'>('after');
+  const [reductionPlaying, setReductionPlaying] = useState(false);
   const [masonSelection, setMasonSelection] = useState<MasonFocusSelection>({ kind: 'all' });
 
   const [refOpen, setRefOpen] = useState(false);
@@ -225,10 +226,60 @@ export default function App() {
   useEffect(() => {
     if (reductionResult.steps.length === 0) {
       setReductionStepIdx(0);
+      setReductionPlaying(false);
     } else if (reductionStepIdx >= reductionResult.steps.length) {
       setReductionStepIdx(reductionResult.steps.length - 1);
+      setReductionPlaying(false);
     }
   }, [reductionResult.steps.length, reductionStepIdx]);
+
+  // Stop reduction playback when switching away from Reduction tab
+  useEffect(() => {
+    if (activeTab !== 'reduction' && reductionPlaying) {
+      setReductionPlaying(false);
+    }
+  }, [activeTab, reductionPlaying]);
+
+  // Two-beat Reduction Playback: Step k Before ("Will Reduce") -> Step k After ("Reduced") -> Step k+1 Before
+  useEffect(() => {
+    if (!reductionPlaying || !reductionResult.ok) return;
+    const total = reductionResult.steps.length;
+    if (total <= 1) {
+      setReductionPlaying(false);
+      return;
+    }
+
+    const delay = reductionPhase === 'before' ? 1150 : 1250;
+    const id = window.setTimeout(() => {
+      if (reductionStepIdx === 0) {
+        setReductionStepIdx(1);
+        setReductionPhase('before');
+      } else if (reductionPhase === 'before') {
+        setReductionPhase('after');
+      } else if (reductionStepIdx < total - 1) {
+        setReductionStepIdx(reductionStepIdx + 1);
+        setReductionPhase('before');
+      } else {
+        setReductionPlaying(false);
+      }
+    }, delay);
+
+    return () => window.clearTimeout(id);
+  }, [reductionPlaying, reductionResult.ok, reductionResult.steps.length, reductionStepIdx, reductionPhase]);
+
+  const handleToggleReductionPlay = useCallback(() => {
+    const total = reductionResult.steps.length;
+    if (total <= 1) return;
+    if (reductionPlaying) {
+      setReductionPlaying(false);
+      return;
+    }
+    if (reductionStepIdx === 0 || (reductionStepIdx >= total - 1 && reductionPhase === 'after')) {
+      setReductionStepIdx(1);
+      setReductionPhase('before');
+    }
+    setReductionPlaying(true);
+  }, [reductionPlaying, reductionPhase, reductionResult.steps.length, reductionStepIdx]);
 
   const handleSelectPreset = (id: string) => {
     const preset = PRESETS.find((p) => p.id === id);
@@ -754,12 +805,22 @@ export default function App() {
                     totalSteps: reductionResult.steps.length - 1,
                     title: currentReductionStep.title,
                     phase: reductionPhase,
-                    onPhaseChange: setReductionPhase,
+                    playing: reductionPlaying,
+                    onTogglePlay: handleToggleReductionPlay,
+                    onPhaseChange: (p) => {
+                      setReductionPlaying(false);
+                      setReductionPhase(p);
+                    },
                     canPrev: reductionStepIdx > 0,
                     canNext: reductionStepIdx < reductionResult.steps.length - 1,
-                    onPrev: () => setReductionStepIdx((i) => Math.max(0, i - 1)),
-                    onNext: () =>
-                      setReductionStepIdx((i) => Math.min(reductionResult.steps.length - 1, i + 1))
+                    onPrev: () => {
+                      setReductionPlaying(false);
+                      setReductionStepIdx((i) => Math.max(0, i - 1));
+                    },
+                    onNext: () => {
+                      setReductionPlaying(false);
+                      setReductionStepIdx((i) => Math.min(reductionResult.steps.length - 1, i + 1));
+                    }
                   }
                 : undefined
             }
@@ -865,6 +926,9 @@ export default function App() {
                 isEquivalentToMason={isEquivalent}
                 activeStepIndex={reductionStepIdx}
                 phase={reductionPhase}
+                playing={reductionPlaying}
+                onTogglePlay={handleToggleReductionPlay}
+                onStopPlay={() => setReductionPlaying(false)}
                 onSelectStep={setReductionStepIdx}
                 onPhaseChange={setReductionPhase}
                 onCopyLatex={handleCopyLatex}

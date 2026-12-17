@@ -5,6 +5,8 @@ import {
   Edit3,
   Lock,
   Minus,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
   Route,
@@ -47,6 +49,8 @@ export interface ReductionBannerInfo {
   totalSteps: number;
   title: string;
   phase: 'before' | 'after';
+  playing: boolean;
+  onTogglePlay: () => void;
   onPhaseChange: (phase: 'before' | 'after') => void;
   onPrev: () => void;
   onNext: () => void;
@@ -800,11 +804,47 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       {/* Top Canvas HUD */}
       <div className="canvas-hud-top">
         {reductionBanner ? (
-          <div className="canvas-hud-banner">
-            <span className="badge badge-axiom">
-              Step {reductionBanner.stepIndex} / {reductionBanner.totalSteps}
-            </span>
-            <strong>{reductionBanner.title}</strong>
+          <div className="canvas-hud-banner reduction-hud-banner">
+            <div className="toolbar-group" role="group" aria-label="Reduction step controls">
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label={reductionBanner.playing ? 'Pause reduction playback' : 'Play reduction animation'}
+                title={reductionBanner.playing ? 'Pause' : 'Play step-by-step animation'}
+                onClick={reductionBanner.onTogglePlay}
+              >
+                {reductionBanner.playing ? (
+                  <Pause size={14} aria-hidden="true" />
+                ) : (
+                  <Play size={14} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="Previous reduction step"
+                aria-disabled={!reductionBanner.canPrev}
+                onClick={() => {
+                  if (reductionBanner.canPrev) reductionBanner.onPrev();
+                }}
+              >
+                <ChevronLeft size={15} aria-hidden="true" />
+              </button>
+              <span className="badge badge-axiom hud-step-badge">
+                Step {reductionBanner.stepIndex} / {reductionBanner.totalSteps}
+              </span>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="Next reduction step"
+                aria-disabled={!reductionBanner.canNext}
+                onClick={() => {
+                  if (reductionBanner.canNext) reductionBanner.onNext();
+                }}
+              >
+                <ChevronRight size={15} aria-hidden="true" />
+              </button>
+            </div>
             <div className="toolbar-group" role="group" aria-label="Step state">
               <button
                 type="button"
@@ -823,30 +863,16 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                 After
               </button>
             </div>
-            <div className="toolbar-group">
-              <button
-                type="button"
-                className="btn btn-icon"
-                aria-label="Previous reduction step"
-                aria-disabled={!reductionBanner.canPrev}
-                onClick={() => {
-                  if (reductionBanner.canPrev) reductionBanner.onPrev();
-                }}
+            {reductionBanner.stepIndex > 0 && (
+              <span
+                className={`badge hud-phase-badge ${
+                  reductionBanner.phase === 'before' ? 'badge-will-reduce' : 'badge-verified'
+                }`}
               >
-                <ChevronLeft size={15} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="btn btn-icon"
-                aria-label="Next reduction step"
-                aria-disabled={!reductionBanner.canNext}
-                onClick={() => {
-                  if (reductionBanner.canNext) reductionBanner.onNext();
-                }}
-              >
-                <ChevronRight size={15} aria-hidden="true" />
-              </button>
-            </div>
+                {reductionBanner.phase === 'before' ? 'Will Reduce' : 'Reduced'}
+              </span>
+            )}
+            <strong className="hud-step-title">{reductionBanner.title}</strong>
           </div>
         ) : normalizedNote ? (
           <div className="canvas-hud-banner">
