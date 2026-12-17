@@ -322,32 +322,42 @@
   position: absolute;
   transform: translate(-50%, -50%);
   pointer-events: auto;
-  padding: 2px 8px;
+  z-index: 2;
+  padding: 4px 10px;
+  min-block-size: 28px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-pill);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 12px;
-  line-height: 1.2;
+  font-size: 12.5px;
+  line-height: 1.25;
   box-shadow: var(--shadow-sm);
   cursor: pointer;
   white-space: nowrap;
-  backdrop-filter: blur(4px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sfg-gain-pill.has-fraction {
+  padding: 6px 12px;
+  min-block-size: 42px;
 }
 
 .sfg-block-box {
   position: absolute;
   transform: translate(-50%, -50%);
   pointer-events: auto;
-  min-inline-size: 46px;
-  min-block-size: 32px;
-  padding: 5px 11px;
+  z-index: 2;
+  min-inline-size: 56px;
+  min-block-size: 40px;
+  padding: 8px 14px;
   border-radius: var(--radius-sm);
   border: 1.8px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 13px;
-  line-height: 1.15;
+  font-size: 13.5px;
+  line-height: 1.25;
   box-shadow: var(--shadow-sm);
   cursor: grab;
   white-space: nowrap;
@@ -356,57 +366,75 @@
   justify-content: center;
 }
 
+.sfg-block-box.has-fraction {
+  padding: 10px 16px;
+  min-block-size: 52px;
+}
+
 .sfg-block-box:active {
   cursor: grabbing;
 }
 
 .sfg-gain-pill.dimmed,
 .sfg-block-box.dimmed {
-  opacity: 0.22;
+  opacity: 0.25;
 }
 
 .sfg-gain-pill.selected,
 .sfg-block-box.selected {
+  z-index: 4;
   border-color: var(--accent);
   box-shadow: 0 0 0 2.5px var(--accent-soft);
 }
 
 .sfg-gain-pill.hl-remove,
 .sfg-block-box.hl-remove {
+  z-index: 3;
   border-color: var(--danger-color);
-  background: var(--danger-soft);
+  background: color-mix(in srgb, var(--danger-color) 18%, var(--bg-surface));
 }
 
 .sfg-gain-pill.hl-new,
 .sfg-block-box.hl-new {
+  z-index: 3;
   border-color: var(--input-color);
-  background: var(--input-soft);
+  background: color-mix(in srgb, var(--input-color) 18%, var(--bg-surface));
 }
 
 .sfg-gain-pill.hl-path,
 .sfg-block-box.hl-path {
+  z-index: 3;
   border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-surface));
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .sfg-gain-pill.hl-loop-0,
 .sfg-block-box.hl-loop-0 {
+  z-index: 3;
   border-color: var(--output-color);
+  background: color-mix(in srgb, var(--output-color) 18%, var(--bg-surface));
   box-shadow: 0 0 0 2px var(--output-soft);
 }
 .sfg-gain-pill.hl-loop-1,
 .sfg-block-box.hl-loop-1 {
+  z-index: 3;
   border-color: var(--violet-color);
+  background: color-mix(in srgb, var(--violet-color) 18%, var(--bg-surface));
   box-shadow: 0 0 0 2px var(--violet-soft);
 }
 .sfg-gain-pill.hl-loop-2,
 .sfg-block-box.hl-loop-2 {
+  z-index: 3;
   border-color: var(--input-color);
+  background: color-mix(in srgb, var(--input-color) 18%, var(--bg-surface));
   box-shadow: 0 0 0 2px var(--input-soft);
 }
 .sfg-gain-pill.hl-loop-3,
 .sfg-block-box.hl-loop-3 {
+  z-index: 3;
   border-color: var(--danger-color);
+  background: color-mix(in srgb, var(--danger-color) 18%, var(--bg-surface));
   box-shadow: 0 0 0 2px var(--danger-soft);
 }
 

@@ -16,6 +16,27 @@ export interface EdgeGeometry {
   arrowPoint: Point;
   arrowAngleDeg: number;
   controlPoint: Point;
+  polyline?: Point[];
+}
+
+export function polylineToSvgPath(points: Point[]): string {
+  if (points.length === 0) return '';
+  return points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+    .join(' ');
+}
+
+export function samplePolyline(points: Point[], samplesPerSeg = 5): Point[] {
+  const out: Point[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    for (let s = 0; s <= samplesPerSeg; s++) {
+      const t = s / samplesPerSeg;
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+  }
+  return out;
 }
 
 export function evalQuadraticBezier(p0: Point, p1: Point, p2: Point, t: number): Point {

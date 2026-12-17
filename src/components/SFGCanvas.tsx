@@ -558,6 +558,22 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       if (drag.source.id === drag.target.id) {
         const offset = Math.round(pt.x - drag.source.x);
         onUpdateEdgeCurveLive(drag.edgeId, Math.max(-180, Math.min(180, offset)));
+      } else if (viewMode === 'block') {
+        const dx = drag.target.x - drag.source.x;
+        const dy = drag.target.y - drag.source.y;
+        if (Math.abs(dy) < 28) {
+          const avgY = (drag.source.y + drag.target.y) / 2;
+          const nextOffset = Math.round(Math.max(-420, Math.min(420, pt.y - avgY)));
+          onUpdateEdgeCurveLive(drag.edgeId, nextOffset);
+        } else if (Math.abs(dx) < 28) {
+          const avgX = (drag.source.x + drag.target.x) / 2;
+          const nextOffset = Math.round(Math.max(-320, Math.min(320, pt.x - avgX)));
+          onUpdateEdgeCurveLive(drag.edgeId, nextOffset);
+        } else {
+          const avgY = (drag.source.y + drag.target.y) / 2;
+          const nextOffset = pt.y < avgY ? (drag.target.y < drag.source.y ? -60 : 60) : drag.target.y < drag.source.y ? 60 : -60;
+          onUpdateEdgeCurveLive(drag.edgeId, nextOffset);
+        }
       } else {
         const dx = drag.target.x - drag.source.x;
         const dy = drag.target.y - drag.source.y;
@@ -1020,7 +1036,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       {/* Synchronized HTML KaTeX Block Boxes / Gain Pills */}
       <div className="sfg-overlay-layer">
         {routedEdges.map((r) => {
-          const { edge, anchorPos, isUnityWire, displayLatex, validGain, effectiveCurve } = r;
+          const { edge, anchorPos, isUnityWire, displayLatex, validGain, effectiveCurve, hasFraction } = r;
           if (viewMode === 'block' && isUnityWire) return null;
           if (inlineEdit?.edgeId === edge.id) return null;
 
@@ -1030,7 +1046,13 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
           const hl = getEdgeHighlightClass(edge.id);
 
           const baseCls = viewMode === 'block' ? 'sfg-block-box' : 'sfg-gain-pill';
-          const cls = [baseCls, isSel ? 'selected' : '', hl.cls, hl.dimmed ? 'dimmed' : '']
+          const cls = [
+            baseCls,
+            hasFraction ? 'has-fraction' : '',
+            isSel ? 'selected' : '',
+            hl.cls,
+            hl.dimmed ? 'dimmed' : ''
+          ]
             .filter(Boolean)
             .join(' ');
 

@@ -62,6 +62,11 @@ function makeEdgeId(state: InternalState): string {
   return id;
 }
 
+function formatAlignedFormula(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  return `\\begin{aligned}${items.join(' \\\\ ')}\\end{aligned}`;
+}
+
 function pushStep(
   steps: ReductionStep[],
   axiom: AxiomKind,
@@ -237,7 +242,9 @@ export function solveByReduction(inputGraph: SFGGraph): ReductionResult {
         incoming.length > 0
           ? `Eliminated self-loop at ${lbl} (L = ${ratToText(selfLoop.expr)}) by dividing ${incoming.length} incoming branch${incoming.length > 1 ? 'es' : ''} by (1 − L).`
           : `Removed isolated self-loop at ${lbl} (1 − L ≠ 0).`,
-        derivations.length > 0 ? derivations.join(',\\quad ') : `1 - L = ${ratToLatex(denom)} \\neq 0`,
+        derivations.length > 0
+          ? formatAlignedFormula(derivations)
+          : `1 - L = ${ratToLatex(denom)} \\neq 0`,
         graphBefore,
         graphAfter,
         { nodeIds: [nodeId], edgeIds: oldHighlightIds },
@@ -349,7 +356,7 @@ export function solveByReduction(inputGraph: SFGGraph): ReductionResult {
         `Eliminate Feedback Loop (${u.label} ⇄ ${v.label})`,
         'G_{\\text{cl}} = \\frac{G}{1 - G H}',
         `Reduced canonical feedback loop between ${u.label} (forward G) and ${v.label} (feedback H) using the Feedback Loop Theorem.`,
-        formulaParts.join(',\\quad '),
+        formatAlignedFormula(formulaParts),
         graphBefore,
         graphAfter,
         { nodeIds: [u.id, v.id], edgeIds: oldEdgeIds },
@@ -416,7 +423,7 @@ export function solveByReduction(inputGraph: SFGGraph): ReductionResult {
       title,
       theoremRule,
       description,
-      formulaItems.join(',\\quad '),
+      formatAlignedFormula(formulaItems),
       graphBefore,
       graphAfter,
       { nodeIds: [node.id], edgeIds: removedEdgeIds },

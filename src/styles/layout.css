@@ -123,7 +123,7 @@
 
 .workbench {
   display: grid;
-  grid-template-columns: 1fr 430px;
+  grid-template-columns: 1fr clamp(400px, 34vw, 490px);
   min-height: 0;
   overflow: hidden;
   position: relative;
