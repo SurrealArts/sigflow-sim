@@ -64,7 +64,6 @@ interface SFGCanvasProps {
   selectedEdgeId: string | null;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
-  onMoveNodesLive: (nodes: SFGNode[]) => void;
   onCommitNodesMove: (nodes: SFGNode[]) => void;
   onAddNode: (x: number, y: number) => void;
   onSplitEdge: (edgeId: string, x: number, y: number) => void;
@@ -103,7 +102,6 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     selectedEdgeId,
     onSelectNode,
     onSelectEdge,
-    onMoveNodesLive,
     onCommitNodesMove,
     onAddNode,
     onSplitEdge,
@@ -134,21 +132,39 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   const [inlineEdit, setInlineEdit] = useState<{ edgeId: string; value: string } | null>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
 
+  // Local live node state so 60/120fps drag/physics never triggers App/CAS/storage re-renders
+  const [liveNodes, setLiveNodes] = useState<SFGNode[]>(graph.nodes);
+  const liveNodesRef = useRef<SFGNode[]>(graph.nodes);
+  liveNodesRef.current = liveNodes;
+
+  useEffect(() => {
+    setLiveNodes(graph.nodes);
+    liveNodesRef.current = graph.nodes;
+  }, [graph.nodes]);
+
   // Multi-touch pointer tracking for pinch-to-zoom & 2-finger pan
   const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStateRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
 
-  // Elastic physics refs
-  const latestGraphRef = useRef(graph);
-  latestGraphRef.current = graph;
+  // Elastic physics & routing hysteresis refs
+  const latestEdgesRef = useRef(graph.edges);
+  latestEdgesRef.current = graph.edges;
   const bodiesRef = useRef<PhysicsBody[]>(createPhysicsBodies(graph.nodes));
   const spineYRef = useRef<number>(computeSpineY(graph.nodes));
   const physicsRafRef = useRef<number | null>(null);
+  const cameraRafRef = useRef<number | null>(null);
+  const lastFrameTimeRef = useRef<number | null>(null);
   const wakePhysicsRef = useRef<() => void>(() => {});
-  const onMoveNodesLiveRef = useRef(onMoveNodesLive);
-  onMoveNodesLiveRef.current = onMoveNodesLive;
   const onCommitNodesMoveRef = useRef(onCommitNodesMove);
   onCommitNodesMoveRef.current = onCommitNodesMove;
+  const prevRoutesRef = useRef<Map<string, number>>(new Map());
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  // Clear routing hysteresis when switching between Block and SFG coordinate conventions
+  useEffect(() => {
+    prevRoutesRef.current.clear();
+  }, [viewMode]);
 
   const dragRef = useRef<
     | { type: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
@@ -192,35 +208,75 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     return () => ro.disconnect();
   }, []);
 
-  // Compute routed edges & topology
-  const { routedEdges, nodeTopology } = useMemo(
-    () => routeGraphEdges(graph, viewMode),
-    [graph, viewMode]
-  );
+  // Compute routed edges & topology using local liveNodes and routing hysteresis
+  const liveGraph = useMemo(() => ({ nodes: liveNodes, edges: graph.edges }), [liveNodes, graph.edges]);
+  const { routedEdges, nodeTopology } = useMemo(() => {
+    const res = routeGraphEdges(liveGraph, viewMode, prevRoutesRef.current);
+    const nextMap = new Map<string, number>();
+    for (const r of res.routedEdges) nextMap.set(r.edge.id, r.effectiveCurve);
+    prevRoutesRef.current = nextMap;
+    return res;
+  }, [liveGraph, viewMode]);
 
-  const fitView = useCallback(() => {
-    const extraPts = routedEdges.flatMap((r) => [
-      r.anchorPos,
-      r.geom.arrowPoint,
-      r.geom.isSelfLoop ? r.geom.controlPoint : r.geom.arrowPoint
-    ]);
-    const next = computeFitView(graph.nodes, viewportSize.w, viewportSize.h, extraPts);
-    setView(next);
-  }, [graph.nodes, routedEdges, viewportSize.w, viewportSize.h]);
+  const animateViewTo = useCallback((target: { panX: number; panY: number; zoom: number }, instant = false) => {
+    if (cameraRafRef.current !== null) {
+      cancelAnimationFrame(cameraRafRef.current);
+      cameraRafRef.current = null;
+    }
+    const reduced =
+      instant ||
+      (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (reduced) {
+      setView(target);
+      return;
+    }
+    const start = { ...viewRef.current };
+    const startTime = performance.now();
+    const duration = 220;
+
+    const stepCam = (now: number) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      setView({
+        panX: start.panX + (target.panX - start.panX) * ease,
+        panY: start.panY + (target.panY - start.panY) * ease,
+        zoom: start.zoom + (target.zoom - start.zoom) * ease
+      });
+      if (t < 1) {
+        cameraRafRef.current = requestAnimationFrame(stepCam);
+      } else {
+        cameraRafRef.current = null;
+      }
+    };
+    cameraRafRef.current = requestAnimationFrame(stepCam);
+  }, []);
+
+  const fitView = useCallback(
+    (instant = false) => {
+      const extraPts = routedEdges.flatMap((r) => [
+        r.anchorPos,
+        r.geom.arrowPoint,
+        r.geom.isSelfLoop ? r.geom.controlPoint : r.geom.arrowPoint
+      ]);
+      const next = computeFitView(liveNodes, viewportSize.w, viewportSize.h, extraPts);
+      animateViewTo(next, instant);
+    },
+    [animateViewTo, liveNodes, routedEdges, viewportSize.w, viewportSize.h]
+  );
 
   // Fit on initial mount once real viewport dimensions arrive
   const didInitialFit = useRef(false);
   useEffect(() => {
-    if (!didInitialFit.current && viewportSize.w > 100 && graph.nodes.length > 0) {
+    if (!didInitialFit.current && viewportSize.w > 100 && liveNodes.length > 0) {
       didInitialFit.current = true;
-      fitView();
+      fitView(true);
     }
-  }, [fitView, graph.nodes.length, viewportSize.w]);
+  }, [fitView, liveNodes.length, viewportSize.w]);
 
   useImperativeHandle(
     ref,
     () => ({
-      fitView,
+      fitView: () => fitView(false),
       getSvgElement: () => svgRef.current,
       startInlineEditEdge: (edgeId: string) => {
         const edge = graph.edges.find((e) => e.id === edgeId);
@@ -245,8 +301,8 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
   // Reactive Elastic Physics Loop
   useEffect(() => {
-    bodiesRef.current = syncPhysicsBodies(bodiesRef.current, graph.nodes);
-    spineYRef.current = computeSpineY(graph.nodes);
+    bodiesRef.current = syncPhysicsBodies(bodiesRef.current, liveNodesRef.current);
+    spineYRef.current = computeSpineY(liveNodesRef.current);
   }, [graph.nodes.length, graph.edges.length]);
 
   const linearSignature = useMemo(
@@ -260,6 +316,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
         cancelAnimationFrame(physicsRafRef.current);
         physicsRafRef.current = null;
       }
+      lastFrameTimeRef.current = null;
       return;
     }
 
@@ -268,12 +325,11 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     if (reducedMotion) {
-      // Instant settle without animation
-      let bodies = syncPhysicsBodies(bodiesRef.current, latestGraphRef.current.nodes);
-      let nodes = latestGraphRef.current.nodes;
+      let bodies = syncPhysicsBodies(bodiesRef.current, liveNodesRef.current);
+      let nodes = liveNodesRef.current;
       let spineY = computeSpineY(nodes);
       for (let i = 0; i < 60; i++) {
-        const step = stepPhysics(nodes, latestGraphRef.current.edges, bodies, null, null, {
+        const step = stepPhysics(nodes, latestEdgesRef.current, bodies, null, null, {
           ...DEFAULT_PHYSICS_CONFIG,
           spineY
         });
@@ -284,37 +340,48 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       }
       bodiesRef.current = bodies;
       spineYRef.current = spineY;
-      onMoveNodesLiveRef.current(nodes);
+      setLiveNodes(nodes);
       return;
     }
 
-    let frameBudget = 160;
-    const tick = () => {
-      const g = latestGraphRef.current;
+    let frameBudget = 180;
+    const tick = (now: number) => {
+      const prevTime = lastFrameTimeRef.current ?? now;
+      lastFrameTimeRef.current = now;
+      const dtScale = Math.max(0.25, Math.min(1.6, (now - prevTime) / 16.667));
+
       const drag = dragRef.current;
       const draggedId = drag?.type === 'node' ? drag.nodeId : null;
       const draggedPos = drag?.type === 'node' ? { x: drag.curWX, y: drag.curWY } : null;
 
-      const synced = syncPhysicsBodies(bodiesRef.current, g.nodes);
-      const res = stepPhysics(g.nodes, g.edges, synced, draggedId, draggedPos, {
-        ...DEFAULT_PHYSICS_CONFIG,
-        spineY: spineYRef.current
-      });
+      const synced = syncPhysicsBodies(bodiesRef.current, liveNodesRef.current);
+      const res = stepPhysics(
+        liveNodesRef.current,
+        latestEdgesRef.current,
+        synced,
+        draggedId,
+        draggedPos,
+        { ...DEFAULT_PHYSICS_CONFIG, spineY: spineYRef.current },
+        dtScale
+      );
       bodiesRef.current = res.nextBodies;
       spineYRef.current = res.nextSpineY;
-      onMoveNodesLiveRef.current(res.nextNodes);
+      liveNodesRef.current = res.nextNodes;
+      setLiveNodes(res.nextNodes);
 
       frameBudget--;
       if (draggedId || (!res.isSettled && frameBudget > 0)) {
         physicsRafRef.current = requestAnimationFrame(tick);
       } else {
         physicsRafRef.current = null;
+        lastFrameTimeRef.current = null;
       }
     };
 
     const wake = () => {
-      frameBudget = 180;
+      frameBudget = 200;
       if (physicsRafRef.current === null) {
+        lastFrameTimeRef.current = null;
         physicsRafRef.current = requestAnimationFrame(tick);
       }
     };
@@ -327,6 +394,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
         cancelAnimationFrame(physicsRafRef.current);
         physicsRafRef.current = null;
       }
+      lastFrameTimeRef.current = null;
     };
   }, [physicsEnabled, editable, linearSignature, graph.nodes.length, graph.edges.length]);
 
@@ -344,9 +412,9 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
   const nodeMap = useMemo(() => {
     const m = new Map<string, SFGNode>();
-    for (const n of graph.nodes) m.set(n.id, n);
+    for (const n of liveNodes) m.set(n.id, n);
     return m;
-  }, [graph.nodes]);
+  }, [liveNodes]);
 
   const commitInlineEdit = () => {
     if (!inlineEdit) return;
@@ -546,8 +614,11 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       if (physicsEnabled) {
         wakePhysicsRef.current();
       } else {
-        const nextNodes = graph.nodes.map((n) => (n.id === drag.nodeId ? { ...n, x: nx, y: ny } : n));
-        onMoveNodesLive(nextNodes);
+        const nextNodes = liveNodesRef.current.map((n) =>
+          n.id === drag.nodeId ? { ...n, x: nx, y: ny } : n
+        );
+        liveNodesRef.current = nextNodes;
+        setLiveNodes(nextNodes);
       }
     } else if (drag.type === 'curve') {
       if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 4) {
@@ -609,10 +680,10 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       if (physicsEnabled) {
         wakePhysicsRef.current();
         window.setTimeout(() => {
-          onCommitNodesMoveRef.current(latestGraphRef.current.nodes);
-        }, 420);
+          onCommitNodesMoveRef.current(liveNodesRef.current);
+        }, 460);
       } else {
-        onCommitNodesMove(graph.nodes);
+        onCommitNodesMove(liveNodesRef.current);
       }
     } else if (drag.type === 'curve' && drag.moved) {
       const edge = graph.edges.find((ed) => ed.id === drag.edgeId);
@@ -622,23 +693,29 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.1 : 0.91;
-    setView((v) => {
-      const nextZoom = Math.max(0.32, Math.min(2.6, v.zoom * factor));
-      const scale = nextZoom / v.zoom;
-      return {
-        zoom: nextZoom,
-        panX: mx - (mx - v.panX) * scale,
-        panY: my - (my - v.panY) * scale
-      };
-    });
-  };
+  // Non-passive wheel listener so preventDefault() zooms cleanly without passive listener warnings
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.1 : 0.91;
+      setView((v) => {
+        const nextZoom = Math.max(0.32, Math.min(2.6, v.zoom * factor));
+        const scale = nextZoom / v.zoom;
+        return {
+          zoom: nextZoom,
+          panX: mx - (mx - v.panX) * scale,
+          panY: my - (my - v.panY) * scale
+        };
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const getEdgeHighlightClass = (edgeId: string): { cls: string; animated: boolean; dimmed: boolean } => {
     if (reductionHighlight) {
@@ -698,7 +775,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
   // Spine rail guide coordinates
   const spineGuide = useMemo(() => {
-    const lin = graph.nodes.filter((n) => n.linear !== false);
+    const lin = liveNodes.filter((n) => n.linear !== false);
     if (lin.length < 2) return null;
     const xs = lin.map((n) => n.x);
     const avgY = lin.reduce((acc, n) => acc + n.y, 0) / lin.length;
@@ -707,7 +784,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       x2: Math.max(...xs) + 40,
       y: avgY
     };
-  }, [graph.nodes]);
+  }, [liveNodes]);
 
   const pendingSource = pendingSourceId ? nodeMap.get(pendingSourceId) : null;
   const selectedRouted = selectedEdgeId ? routedEdges.find((r) => r.edge.id === selectedEdgeId) : null;
@@ -719,7 +796,6 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       id="sfg-canvas"
       ref={containerRef}
       className={`sfg-viewport ${editable && mode === 'add-node' ? 'mode-add-node' : ''} ${isPanning ? 'mode-panning' : ''}`}
-      onWheel={handleWheel}
     >
       {/* Top Canvas HUD */}
       <div className="canvas-hud-top">
@@ -905,7 +981,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
           )}
 
           {/* Nodes */}
-          {graph.nodes.map((node) => {
+          {liveNodes.map((node) => {
             const isSel = editable && selectedNodeId === node.id;
             const isPending = pendingSourceId === node.id;
             const nhl = getNodeHighlightClass(node.id);
@@ -1248,7 +1324,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
             className="btn btn-icon"
             aria-label="Reset fit view"
             title="Fit to View (F)"
-            onClick={fitView}
+            onClick={() => fitView(false)}
           >
             <RotateCcw size={14} aria-hidden="true" />
           </button>

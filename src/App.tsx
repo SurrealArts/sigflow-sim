@@ -98,16 +98,19 @@ export default function App() {
   const canvasRef = useRef<SFGCanvasHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Persist graph & preferences
+  // Persist graph & preferences (debounced 300ms to prevent main-thread stutter)
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ graph, presetId: activePresetId, viewMode, physicsEnabled })
-      );
-    } catch {
-      // ignore quota errors
-    }
+    const id = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({ graph, presetId: activePresetId, viewMode, physicsEnabled })
+        );
+      } catch {
+        // ignore quota errors
+      }
+    }, 300);
+    return () => window.clearTimeout(id);
   }, [graph, activePresetId, viewMode, physicsEnabled]);
 
   // Sync theme with OS preference & other tabs (Modern Web Guidance)
@@ -193,9 +196,24 @@ export default function App() {
     setStatusMessage('Redid change');
   }, [canRedo, history, historyIdx]);
 
-  // Reactive solvers
-  const reductionResult = useMemo(() => solveByReduction(graph), [graph]);
-  const masonResult = useMemo(() => solveByMason(graph), [graph]);
+  // Reactive solvers — keyed to topology & gains only (immune to node x/y drag updates)
+  const topologyKey = useMemo(() => {
+    const nKey = graph.nodes.map((n) => `${n.id}:${n.label}:${n.role}`).join('|');
+    const eKey = graph.edges.map((e) => `${e.id}:${e.source}->${e.target}:${e.gain}`).join('|');
+    return `${nKey}__${eKey}`;
+  }, [graph.nodes, graph.edges]);
+
+  const latestGraphForSolver = useRef(graph);
+  latestGraphForSolver.current = graph;
+
+  const reductionResult = useMemo(
+    () => solveByReduction(latestGraphForSolver.current),
+    [topologyKey]
+  );
+  const masonResult = useMemo(
+    () => solveByMason(latestGraphForSolver.current),
+    [topologyKey]
+  );
   const isEquivalent = useMemo(
     () =>
       reductionResult.ok &&
@@ -706,7 +724,6 @@ export default function App() {
               setSelectedEdgeId(id);
               if (id) setSelectedNodeId(null);
             }}
-            onMoveNodesLive={(nodes) => setGraph((prev) => ({ ...prev, nodes }))}
             onCommitNodesMove={(nodes) => commitGraph({ ...graph, nodes })}
             onAddNode={handleAddNode}
             onSplitEdge={handleSplitEdge}

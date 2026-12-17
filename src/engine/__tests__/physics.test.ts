@@ -95,4 +95,37 @@ describe('Reactive elastic physics and linearity constraints', () => {
     expect(n3.y).not.toBe(n1.y);
     expect(Math.abs(n2.y - n3.y)).toBeGreaterThan(180);
   });
+
+  it('converges smoothly at both 60Hz (dtScale=1) and 120Hz (dtScale=0.5) without jitter', () => {
+    const canon = PRESETS.find((p) => p.id === 'canonical-feedback')!.graph;
+    for (const dtScale of [0.5, 1.0]) {
+      let nodes = canon.nodes.map((n, i) => ({
+        ...n,
+        y: n.y + (i % 2 === 0 ? 25 : -25)
+      }));
+      let bodies = createPhysicsBodies(nodes);
+      let spineY = computeSpineY(nodes);
+      let settled = false;
+      const steps = Math.round(360 / dtScale);
+      for (let i = 0; i < steps; i++) {
+        const res = stepPhysics(
+          nodes,
+          canon.edges,
+          bodies,
+          null,
+          null,
+          { ...DEFAULT_PHYSICS_CONFIG, spineY },
+          dtScale
+        );
+        nodes = res.nextNodes;
+        bodies = res.nextBodies;
+        spineY = res.nextSpineY;
+        if (res.isSettled) {
+          settled = true;
+          break;
+        }
+      }
+      expect(settled).toBe(true);
+    }
+  });
 });

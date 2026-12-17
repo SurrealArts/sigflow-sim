@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PRESETS } from '../../data/presets';
 import { evalQuadraticBezier, samplePolyline } from '../../utils/geometry';
-import { routeGraphEdges } from '../../utils/routing';
+import { routeGraphEdges, segmentsCollinearOverlap } from '../../utils/routing';
 import { solveByReduction } from '../reduction';
 
 describe('Square Block Diagram & Curved SFG Routing', () => {
@@ -18,7 +18,41 @@ describe('Square Block Diagram & Curved SFG Routing', () => {
           expect(dx < 0.01 || dy < 0.01).toBe(true);
         }
       }
+
+      // Verify zero collinear segment overlaps between different edges
+      const collisions: string[] = [];
+      for (let i = 0; i < routedEdges.length; i++) {
+        for (let j = i + 1; j < routedEdges.length; j++) {
+          const ptsA = routedEdges[i].geom.polyline!;
+          const ptsB = routedEdges[j].geom.polyline!;
+          for (let sa = 0; sa < ptsA.length - 1; sa++) {
+            for (let sb = 0; sb < ptsB.length - 1; sb++) {
+              if (segmentsCollinearOverlap(ptsA[sa], ptsA[sa + 1], ptsB[sb], ptsB[sb + 1], 7)) {
+                collisions.push(
+                  `${preset.id}: ${routedEdges[i].edge.gain}[${sa}] (${JSON.stringify(ptsA[sa])}->${JSON.stringify(ptsA[sa + 1])}) vs ${routedEdges[j].edge.gain}[${sb}] (${JSON.stringify(ptsB[sb])}->${JSON.stringify(ptsB[sb + 1])})`
+                );
+              }
+            }
+          }
+        }
+      }
+      expect(collisions).toEqual([]);
     }
+  });
+
+  it('routes G3 and G4 cleanly inside the Cross-Coupled Bridge diamond between X1 and Y', () => {
+    const bridge = PRESETS.find((p) => p.id === 'bridge-coupled')!.graph;
+    const x1 = bridge.nodes.find((n) => n.id === 'n1')!;
+    const y = bridge.nodes.find((n) => n.id === 'nY')!;
+    const { routedEdges } = routeGraphEdges(bridge, 'block');
+    const g3 = routedEdges.find((r) => r.edge.gain === 'G3')!;
+    const g4 = routedEdges.find((r) => r.edge.gain === 'G4')!;
+
+    for (const r of [g3, g4]) {
+      expect(r.anchorPos.x).toBeGreaterThan(x1.x + 40);
+      expect(r.anchorPos.x).toBeLessThan(y.x - 40);
+    }
+    expect(Math.abs(g3.anchorPos.x - g4.anchorPos.x)).toBeGreaterThan(70);
   });
 
   it('keeps forward equivalent branch G1*G2 straight horizontal in Reduction Step 1 Block mode', () => {

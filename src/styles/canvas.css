@@ -104,6 +104,67 @@
     stroke-dasharray: 9 5;
     animation: sfg-dash-flow 0.85s linear infinite;
   }
+
+  @keyframes sfg-ring-pulse {
+    0%,
+    100% {
+      opacity: 0.9;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+  .sfg-node-ring {
+    animation: sfg-ring-pulse 1.8s ease-in-out infinite;
+  }
+
+  @keyframes hud-pop {
+    from {
+      opacity: 0;
+      scale: 0.94;
+    }
+  }
+  .canvas-hud-banner,
+  .selection-action-bar,
+  .sfg-inline-editor {
+    animation: hud-pop 180ms linear(0, 0.5 22%, 1.06 50%, 1) both;
+  }
+
+  .sfg-edge-path,
+  .sfg-arrow,
+  .sfg-node-circle,
+  .sfg-summing-circle,
+  .sfg-block-terminal,
+  .sfg-takeoff-dot {
+    transition:
+      stroke 160ms ease,
+      fill 160ms ease,
+      opacity 160ms ease,
+      stroke-width 160ms ease;
+  }
+
+  .sfg-block-box,
+  .sfg-gain-pill {
+    transition:
+      border-color 160ms ease,
+      background-color 160ms ease,
+      box-shadow 160ms ease,
+      opacity 160ms ease,
+      scale 180ms linear(0, 0.45 18%, 1.08 42%, 0.98 70%, 1);
+  }
+
+  @media (hover: hover) {
+    .sfg-block-box:hover,
+    .sfg-gain-pill:hover {
+      scale: 1.05;
+      box-shadow: var(--shadow-md);
+    }
+  }
+
+  .sfg-block-box:active,
+  .sfg-gain-pill:active {
+    scale: 0.96;
+  }
 }
 
 .sfg-arrow {

@@ -254,7 +254,15 @@
     box-shadow: var(--shadow-lg);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     height: 48dvh;
-    transition: height 180ms ease;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .canvas-pane,
+    .side-pane {
+      transition:
+        height 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        padding-bottom 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
   }
 
   .side-pane.sheet-minimized {

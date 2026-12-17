@@ -22,23 +22,15 @@ export interface RoutedEdge {
   edge: SFGEdge;
   effectiveCurve: number;
   geom: EdgeGeometry;
-  /** Final collision-resolved position of the gain pill (SFG) or block box (Block mode). */
   anchorPos: Point;
-  /** Approximate visual box dimensions for collision checks and bounds. */
   boxWidth: number;
   boxHeight: number;
-  /** True when the rendered LaTeX contains a vertical fraction (\frac). */
   hasFraction: boolean;
-  /** True when Block mode should draw a pure wire without a [ G ] block box. */
   isUnityWire: boolean;
-  /** Sign shown at target summing junction in Block mode, if applicable. */
   signAtTarget?: '+' | '-';
-  /** Position of the +/- polarity badge near the target summing junction. */
   signPos?: Point;
-  /** KaTeX string to render inside the pill or block. */
   displayLatex: string;
   validGain: boolean;
-  /** Direction arrow position & angle. */
   arrowPoint: Point;
   arrowAngleDeg: number;
 }
@@ -188,11 +180,104 @@ interface PlacedBox {
   h: number;
 }
 
+interface PlacedSegment {
+  a: Point;
+  b: Point;
+}
+
+type CardinalFace = 'top' | 'bottom' | 'left' | 'right';
+
 function boxesOverlap(a: PlacedBox, b: PlacedBox, pad = 12): boolean {
   return (
     Math.abs(a.cx - b.cx) < (a.w + b.w) / 2 + pad &&
     Math.abs(a.cy - b.cy) < (a.h + b.h) / 2 + pad
   );
+}
+
+/**
+ * Checks whether two orthogonal segments overlap collinearly within `tol` px.
+ */
+export function segmentsCollinearOverlap(
+  a1: Point,
+  a2: Point,
+  b1: Point,
+  b2: Point,
+  tol = 7
+): boolean {
+  const aHoriz = Math.abs(a1.y - a2.y) < 0.5;
+  const bHoriz = Math.abs(b1.y - b2.y) < 0.5;
+  const aVert = Math.abs(a1.x - a2.x) < 0.5;
+  const bVert = Math.abs(b1.x - b2.x) < 0.5;
+
+  if (aHoriz && bHoriz && Math.abs(a1.y - b1.y) < tol) {
+    const aMin = Math.min(a1.x, a2.x);
+    const aMax = Math.max(a1.x, a2.x);
+    const bMin = Math.min(b1.x, b2.x);
+    const bMax = Math.max(b1.x, b2.x);
+    return Math.min(aMax, bMax) - Math.max(aMin, bMin) > 4;
+  }
+
+  if (aVert && bVert && Math.abs(a1.x - b1.x) < tol) {
+    const aMin = Math.min(a1.y, a2.y);
+    const aMax = Math.max(a1.y, a2.y);
+    const bMin = Math.min(b1.y, b2.y);
+    const bMax = Math.max(b1.y, b2.y);
+    return Math.min(aMax, bMax) - Math.max(aMin, bMin) > 4;
+  }
+
+  return false;
+}
+
+function polylineCollinearPenalty(pts: Point[], placedSegments: PlacedSegment[]): number {
+  let penalty = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a1 = pts[i];
+    const a2 = pts[i + 1];
+    if (Math.hypot(a2.x - a1.x, a2.y - a1.y) < 1) continue;
+    for (const seg of placedSegments) {
+      if (segmentsCollinearOverlap(a1, a2, seg.a, seg.b, 8)) {
+        penalty += 18000;
+      }
+    }
+  }
+  return penalty;
+}
+
+/**
+ * Computes a unique port offset on a node's face so multiple wires entering/exiting
+ * the same face sit cleanly side-by-side without overlapping stems.
+ */
+function allocateFaceOffset(
+  usedFaceSlots: Map<string, Set<number>>,
+  nodeId: string,
+  face: CardinalFace,
+  topo: Map<string, NodeTopologyInfo>,
+  preferredSide: -1 | 0 | 1 = 0
+): number {
+  const bv = topo.get(nodeId)?.blockVisual ?? 'junction';
+  if (bv === 'pickoff' || bv === 'junction') return 0;
+
+  const key = `${nodeId}:${face}`;
+  let used = usedFaceSlots.get(key);
+  if (!used) {
+    used = new Set<number>();
+    usedFaceSlots.set(key, used);
+  }
+
+  const candidates =
+    preferredSide === 0
+      ? [0, -9, 9, -16, 16]
+      : [preferredSide * 9, -preferredSide * 9, 0, preferredSide * 16, -preferredSide * 16];
+
+  for (const c of candidates) {
+    if (!used.has(c)) {
+      used.add(c);
+      return c;
+    }
+  }
+  const extra = (used.size + 1) * 7 * (preferredSide || 1);
+  used.add(extra);
+  return extra;
 }
 
 function routeOrthogonalBlockEdge(
@@ -203,7 +288,10 @@ function routeOrthogonalBlockEdge(
   allEdges: SFGEdge[],
   topo: Map<string, NodeTopologyInfo>,
   placedBoxes: PlacedBox[],
+  placedSegments: PlacedSegment[],
+  usedFaceSlots: Map<string, Set<number>>,
   box: { w: number; h: number },
+  prevOffset: number | undefined,
   signAtTarget?: '+' | '-'
 ): {
   effectiveCurve: number;
@@ -222,8 +310,8 @@ function routeOrthogonalBlockEdge(
     const selfPeers = allEdges.filter((e) => e.source === source.id && e.target === target.id);
     const idx = Math.max(0, selfPeers.findIndex((e) => e.id === edge.id));
     const tilt = edge.manualCurve && edge.curveOffset !== undefined ? edge.curveOffset : 0;
-    const laneY = source.y - (88 + idx * 52);
-    const halfSpan = Math.max(28, box.w * 0.45);
+    const laneY = source.y - (88 + idx * 54);
+    const halfSpan = Math.max(30, box.w * 0.45);
     const exitX = source.x + Math.min(srcR.rx, 10);
     const entryX = source.x - Math.min(tgtR.rx, 10);
     const topRightX = source.x + halfSpan + tilt;
@@ -280,13 +368,11 @@ function routeOrthogonalBlockEdge(
     const dirX = dx >= 0 ? 1 : -1;
     const isForward = dx > 0;
 
-    // Check if any intermediate obstacle lies along the straight chord
     const minX = Math.min(source.x, target.x);
     const maxX = Math.max(source.x, target.x);
     const midObstacles = obstacles.filter((w) => w.x > minX + 10 && w.x < maxX - 10);
     const chordHasObstacle = midObstacles.some((w) => Math.abs(w.y - avgY) < 58);
 
-    // Straight horizontal forward line when unambiguous & obstacle-free
     const canBeStraight =
       !edge.manualCurve && isForward && sameDir.length === 1 && !chordHasObstacle;
 
@@ -320,22 +406,22 @@ function routeOrthogonalBlockEdge(
       };
     }
 
-    // Build candidate lane offsets (positive = below avgY, negative = above avgY)
-    const candidateOffsets: number[] = [];
+    const candidateSet = new Set<number>();
     if (edge.manualCurve && edge.curveOffset !== undefined) {
-      candidateOffsets.push(edge.curveOffset);
+      candidateSet.add(edge.curveOffset);
     } else {
+      if (prevOffset !== undefined) candidateSet.add(prevOffset);
       for (const c of [0, 88, -88, 146, -146, 206, -206, 270, -270, 340, -340]) {
         if (c === 0 && (chordHasObstacle || !isForward || sameDir.length > 1)) continue;
-        candidateOffsets.push(c);
+        candidateSet.add(c);
       }
       if (midObstacles.length > 0) {
         const minObsY = Math.min(...midObstacles.map((w) => w.y));
         const maxObsY = Math.max(...midObstacles.map((w) => w.y));
-        candidateOffsets.push(Math.round(maxObsY - avgY + 110));
-        candidateOffsets.push(Math.round(minObsY - avgY - 110));
-        candidateOffsets.push(Math.round(maxObsY - avgY + 165));
-        candidateOffsets.push(Math.round(minObsY - avgY - 165));
+        candidateSet.add(Math.round(maxObsY - avgY + 110));
+        candidateSet.add(Math.round(minObsY - avgY - 110));
+        candidateSet.add(Math.round(maxObsY - avgY + 165));
+        candidateSet.add(Math.round(minObsY - avgY - 165));
       }
     }
 
@@ -343,12 +429,18 @@ function routeOrthogonalBlockEdge(
     const maxObsY = midObstacles.length > 0 ? Math.max(...midObstacles.map((w) => w.y)) : avgY;
     const straddlesBoth = midObstacles.length > 0 && minObsY < avgY - 30 && maxObsY > avgY + 30;
 
-    let bestOffset = candidateOffsets[0] ?? 96;
+    // Peek at likely face slots so scoring also checks real vertical stem clearance
+    const srcFace: CardinalFace = 'bottom';
+    const tgtFace: CardinalFace = 'bottom';
+
+    let bestOffset = Array.from(candidateSet)[0] ?? 96;
     let bestScore = Infinity;
 
-    for (const off of candidateOffsets) {
+    for (const off of candidateSet) {
       const laneY = avgY + off;
       const exitSign = off >= 0 ? 1 : -1;
+      const sxTest = source.x + (exitSign > 0 ? -dirX * 4 : 0);
+      const txTest = target.x + (exitSign > 0 ? dirX * 4 : 0);
       const pts =
         Math.abs(off) < 8
           ? [
@@ -356,26 +448,25 @@ function routeOrthogonalBlockEdge(
               { x: target.x - dirX * tgtR.rx, y: avgY }
             ]
           : [
-              { x: source.x, y: source.y + exitSign * srcR.ry },
-              { x: source.x, y: laneY },
-              { x: target.x, y: laneY },
-              { x: target.x, y: target.y + exitSign * tgtR.ry }
+              { x: sxTest, y: source.y + exitSign * srcR.ry },
+              { x: sxTest, y: laneY },
+              { x: txTest, y: laneY },
+              { x: txTest, y: target.y + exitSign * tgtR.ry }
             ];
 
       let penalty = 0;
-      const samples = samplePolyline(pts, 6);
-      for (const pt of samples) {
+      for (const pt of samplePolyline(pts, 6)) {
         for (const w of obstacles) {
           const d = Math.hypot(pt.x - w.x, pt.y - w.y);
-          if (d < 74) {
-            penalty += (74 - d) * 140 + 25000;
-          }
+          if (d < 74) penalty += (74 - d) * 140 + 25000;
         }
       }
 
       if (straddlesBoth && laneY > minObsY - 68 && laneY < maxObsY + 68) {
         penalty += 9000;
       }
+
+      penalty += polylineCollinearPenalty(pts, placedSegments);
 
       if (box.w > 0) {
         const candBox: PlacedBox = { cx: midX, cy: laneY, w: box.w, h: box.h };
@@ -384,9 +475,13 @@ function routeOrthogonalBlockEdge(
         }
       }
 
-      // Conventions: feedback (!isForward) prefers below (off > 0); feedforward skip prefers above (off < 0)
       if (!isForward && off < 0) penalty += 220;
       if (isForward && midObstacles.length > 0 && off > 0) penalty += 220;
+
+      // Hysteresis continuity bonus while dragging
+      if (prevOffset !== undefined && Math.sign(off) === Math.sign(prevOffset)) {
+        penalty -= Math.max(0, 700 - Math.abs(off - prevOffset) * 8);
+      }
 
       penalty += Math.abs(off) * 0.45;
       if (penalty < bestScore) {
@@ -397,6 +492,22 @@ function routeOrthogonalBlockEdge(
 
     const laneY = avgY + bestOffset;
     const exitSign = bestOffset >= 0 ? 1 : -1;
+    const finalSrcFace: CardinalFace = exitSign > 0 ? 'bottom' : 'top';
+    const finalTgtFace: CardinalFace = exitSign > 0 ? 'bottom' : 'top';
+    const sPortOff =
+      Math.abs(bestOffset) < 8
+        ? 0
+        : allocateFaceOffset(usedFaceSlots, source.id, finalSrcFace, topo, dirX > 0 ? 1 : -1);
+    const tPortOff =
+      Math.abs(bestOffset) < 8
+        ? 0
+        : allocateFaceOffset(usedFaceSlots, target.id, finalTgtFace, topo, dirX > 0 ? -1 : 1);
+    void srcFace;
+    void tgtFace;
+
+    const sxPort = source.x + sPortOff;
+    const txPort = target.x + tPortOff;
+
     const pts: Point[] =
       Math.abs(bestOffset) < 8
         ? [
@@ -404,10 +515,10 @@ function routeOrthogonalBlockEdge(
             { x: target.x - dirX * tgtR.rx, y: avgY }
           ]
         : [
-            { x: source.x, y: source.y + exitSign * srcR.ry },
-            { x: source.x, y: laneY },
-            { x: target.x, y: laneY },
-            { x: target.x, y: target.y + exitSign * tgtR.ry }
+            { x: sxPort, y: source.y + exitSign * srcR.ry },
+            { x: sxPort, y: laneY },
+            { x: txPort, y: laneY },
+            { x: txPort, y: target.y + exitSign * tgtR.ry }
           ];
 
     const endPt = pts[pts.length - 1];
@@ -416,7 +527,7 @@ function routeOrthogonalBlockEdge(
     const arrowPoint: Point = isVertEntry
       ? { x: endPt.x, y: endPt.y + exitSign * 7 }
       : { x: endPt.x - dirX * 7, y: endPt.y };
-    const anchorPos: Point = { x: midX, y: laneY };
+    const anchorPos: Point = { x: (sxPort + txPort) / 2, y: laneY };
 
     const geom: EdgeGeometry = {
       isSelfLoop: false,
@@ -438,25 +549,27 @@ function routeOrthogonalBlockEdge(
       arrowAngleDeg,
       signPos: signAtTarget
         ? isVertEntry
-          ? { x: endPt.x - 14, y: endPt.y + exitSign * 14 }
+          ? { x: endPt.x + (tPortOff >= 0 ? 14 : -14), y: endPt.y + exitSign * 14 }
           : { x: endPt.x - dirX * 14, y: endPt.y - 13 }
         : undefined
     };
   }
 
   // Case 3: Nearly Vertical endpoints (|dx| < 28, e.g. G3 & G4 in Bridge Network)
+  // Route via facing top/bottom ports inside the vertical gap so left/right ports stay free!
   if (Math.abs(dx) < 28) {
     const avgX = (source.x + target.x) / 2;
     const midY = (source.y + target.y) / 2;
     const dirY = dy >= 0 ? 1 : -1;
 
-    const canBeStraight =
-      !edge.manualCurve && sameDir.length === 1 && revDir.length === 0;
-
+    const canBeStraight = !edge.manualCurve && sameDir.length === 1 && revDir.length === 0;
     if (canBeStraight) {
-      const p0: Point = { x: avgX, y: source.y + dirY * srcR.ry };
-      const p1: Point = { x: avgX, y: target.y - dirY * tgtR.ry };
-      const pts = [p0, p1];
+      const p0: Point = { x: source.x, y: source.y + dirY * srcR.ry };
+      const p1: Point = { x: target.x, y: target.y - dirY * tgtR.ry };
+      const pts =
+        Math.abs(source.x - target.x) <= 2
+          ? [p0, { x: source.x, y: p1.y }]
+          : [p0, { x: source.x, y: midY }, { x: target.x, y: midY }, p1];
       const anchorPos: Point = { x: avgX, y: midY };
       const arrowPoint: Point = { x: p1.x, y: p1.y - dirY * 7 };
       const arrowAngleDeg = dirY > 0 ? 90 : -90;
@@ -481,39 +594,64 @@ function routeOrthogonalBlockEdge(
       };
     }
 
+    // Use facing vertical corridor (exiting source's facing face, stepping out to laneX, returning to target's facing face)
     const candidates =
       edge.manualCurve && edge.curveOffset !== undefined
         ? [edge.curveOffset]
-        : [-78, 78, -138, 138, -198, 198];
+        : [
+            ...(prevOffset !== undefined ? [prevOffset] : []),
+            -58,
+            58,
+            -98,
+            98,
+            -148,
+            148
+          ];
 
-    let bestOff = dirY > 0 ? -78 : 78;
+    const stubY = 20;
+    const srcOutY = source.y + dirY * srcR.ry;
+    const tgtInY = target.y - dirY * tgtR.ry;
+    const yJog1 = srcOutY + dirY * stubY;
+    const yJog2 = tgtInY - dirY * stubY;
+
+    let bestOff = dirY > 0 ? -58 : 58;
     let bestScore = Infinity;
 
     for (const off of candidates) {
       const laneX = avgX + off;
-      const sideSign = off >= 0 ? 1 : -1;
+      const portShift = off >= 0 ? 9 : -9;
+      const sxPort = source.x + portShift;
+      const txPort = target.x + portShift;
       const pts: Point[] = [
-        { x: source.x + sideSign * srcR.rx, y: source.y },
-        { x: laneX, y: source.y },
-        { x: laneX, y: target.y },
-        { x: target.x + sideSign * tgtR.rx, y: target.y }
+        { x: sxPort, y: srcOutY },
+        { x: sxPort, y: yJog1 },
+        { x: laneX, y: yJog1 },
+        { x: laneX, y: yJog2 },
+        { x: txPort, y: yJog2 },
+        { x: txPort, y: tgtInY }
       ];
 
       let penalty = 0;
-      for (const pt of samplePolyline(pts, 5)) {
+      for (const pt of samplePolyline(pts, 4)) {
         for (const w of obstacles) {
           const d = Math.hypot(pt.x - w.x, pt.y - w.y);
-          if (d < 70) penalty += (70 - d) * 120 + 20000;
+          if (d < 66) penalty += (66 - d) * 120 + 20000;
         }
       }
+      penalty += polylineCollinearPenalty(pts, placedSegments);
+
       if (box.w > 0) {
         const candBox: PlacedBox = { cx: laneX, cy: midY, w: box.w, h: box.h };
         for (const pb of placedBoxes) {
           if (boxesOverlap(candBox, pb, 16)) penalty += 15000;
         }
       }
+      // Downward prefers left (-), upward prefers right (+)
       if (dirY > 0 && off > 0) penalty += 180;
       if (dirY < 0 && off < 0) penalty += 180;
+      if (prevOffset !== undefined && Math.sign(off) === Math.sign(prevOffset)) {
+        penalty -= 500;
+      }
       penalty += Math.abs(off) * 0.4;
 
       if (penalty < bestScore) {
@@ -523,16 +661,25 @@ function routeOrthogonalBlockEdge(
     }
 
     const laneX = avgX + bestOff;
-    const sideSign = bestOff >= 0 ? 1 : -1;
+    const prefSide: -1 | 1 = bestOff >= 0 ? 1 : -1;
+    const sFace: CardinalFace = dirY > 0 ? 'bottom' : 'top';
+    const tFace: CardinalFace = dirY > 0 ? 'top' : 'bottom';
+    const sPortOff = allocateFaceOffset(usedFaceSlots, source.id, sFace, topo, prefSide);
+    const tPortOff = allocateFaceOffset(usedFaceSlots, target.id, tFace, topo, prefSide);
+    const sxPort = source.x + sPortOff;
+    const txPort = target.x + tPortOff;
+
     const pts: Point[] = [
-      { x: source.x + sideSign * srcR.rx, y: source.y },
-      { x: laneX, y: source.y },
-      { x: laneX, y: target.y },
-      { x: target.x + sideSign * tgtR.rx, y: target.y }
+      { x: sxPort, y: srcOutY },
+      { x: sxPort, y: yJog1 },
+      { x: laneX, y: yJog1 },
+      { x: laneX, y: yJog2 },
+      { x: txPort, y: yJog2 },
+      { x: txPort, y: tgtInY }
     ];
-    const endPt = pts[3];
-    const arrowAngleDeg = sideSign > 0 ? 180 : 0;
-    const arrowPoint: Point = { x: endPt.x + sideSign * 7, y: endPt.y };
+    const endPt = pts[pts.length - 1];
+    const arrowAngleDeg = dirY > 0 ? 90 : -90;
+    const arrowPoint: Point = { x: endPt.x, y: endPt.y - dirY * 7 };
     const anchorPos: Point = { x: laneX, y: midY };
 
     const geom: EdgeGeometry = {
@@ -553,7 +700,9 @@ function routeOrthogonalBlockEdge(
       anchorPos,
       arrowPoint,
       arrowAngleDeg,
-      signPos: signAtTarget ? { x: endPt.x + sideSign * 14, y: endPt.y - 13 } : undefined
+      signPos: signAtTarget
+        ? { x: endPt.x + (tPortOff >= 0 ? 14 : -14), y: endPt.y - dirY * 14 }
+        : undefined
     };
   }
 
@@ -562,37 +711,39 @@ function routeOrthogonalBlockEdge(
   const signY = dy >= 0 ? 1 : -1;
   const midX = (source.x + target.x) / 2;
 
-  const buildVH = (): { pts: Point[]; anchor: Point; arrow: Point; angle: number; signP: Point } => {
-    const p0: Point = { x: source.x, y: source.y + signY * srcR.ry };
-    const p1: Point = { x: source.x, y: target.y };
-    const p2: Point = { x: target.x - signX * tgtR.rx, y: target.y };
+  const buildVH = (sOff: number, tOff: number) => {
+    const p0: Point = { x: source.x + sOff, y: source.y + signY * srcR.ry };
+    const p1: Point = { x: source.x + sOff, y: target.y + tOff };
+    const p2: Point = { x: target.x - signX * tgtR.rx, y: target.y + tOff };
     return {
+      kind: 'vh' as const,
       pts: [p0, p1, p2],
-      anchor: { x: midX, y: target.y },
+      anchor: { x: midX, y: target.y + tOff },
       arrow: { x: p2.x - signX * 7, y: p2.y },
       angle: signX > 0 ? 0 : 180,
-      signP: { x: p2.x - signX * 14, y: p2.y - 13 }
+      signP: { x: p2.x - signX * 14, y: p2.y + (tOff >= 0 ? 13 : -13) }
     };
   };
 
-  const buildHV = (): { pts: Point[]; anchor: Point; arrow: Point; angle: number; signP: Point } => {
-    const p0: Point = { x: source.x + signX * srcR.rx, y: source.y };
-    const p1: Point = { x: target.x, y: source.y };
-    const p2: Point = { x: target.x, y: target.y - signY * tgtR.ry };
+  const buildHV = (sOff: number, tOff: number) => {
+    const p0: Point = { x: source.x + signX * srcR.rx, y: source.y + sOff };
+    const p1: Point = { x: target.x + tOff, y: source.y + sOff };
+    const p2: Point = { x: target.x + tOff, y: target.y - signY * tgtR.ry };
     return {
+      kind: 'hv' as const,
       pts: [p0, p1, p2],
-      anchor: { x: midX, y: source.y },
+      anchor: { x: midX, y: source.y + sOff },
       arrow: { x: p2.x, y: p2.y - signY * 7 },
       angle: signY > 0 ? 90 : -90,
-      signP: { x: p2.x - 14, y: p2.y - signY * 14 }
+      signP: { x: p2.x + (tOff >= 0 ? 14 : -14), y: p2.y - signY * 14 }
     };
   };
 
-  const vh = buildVH();
-  const hv = buildHV();
+  const vhPreview = buildVH(0, 0);
+  const hvPreview = buildHV(0, 0);
 
   const scoreElbow = (
-    opt: ReturnType<typeof buildVH>,
+    opt: ReturnType<typeof buildVH> | ReturnType<typeof buildHV>,
     preferred: boolean
   ): number => {
     let penalty = preferred ? 0 : 240;
@@ -602,24 +753,41 @@ function routeOrthogonalBlockEdge(
         if (d < 64) penalty += (64 - d) * 120 + 20000;
       }
     }
+    penalty += polylineCollinearPenalty(opt.pts, placedSegments);
     if (box.w > 0) {
       const candBox: PlacedBox = { cx: opt.anchor.x, cy: opt.anchor.y, w: box.w, h: box.h };
       for (const pb of placedBoxes) {
         if (boxesOverlap(candBox, pb, 16)) penalty += 15000;
       }
     }
+    if (prevOffset !== undefined) {
+      const prevWasVH = prevOffset < 0;
+      if ((opt.kind === 'vh') === prevWasVH) penalty -= 450;
+    }
     return penalty;
   };
 
-  // Prefer V->H when stepping off linear spine (source linear, target free),
-  // and H->V when returning to linear spine (source free, target linear).
   const preferVH =
     edge.manualCurve && edge.curveOffset !== undefined
       ? edge.curveOffset < 0
       : source.linear !== false && target.linear === false;
 
-  const chosen =
-    scoreElbow(vh, preferVH) <= scoreElbow(hv, !preferVH) ? vh : hv;
+  const useVH = scoreElbow(vhPreview, preferVH) <= scoreElbow(hvPreview, !preferVH);
+
+  let chosen: ReturnType<typeof buildVH> | ReturnType<typeof buildHV>;
+  if (useVH) {
+    const sFace: CardinalFace = signY > 0 ? 'bottom' : 'top';
+    const tFace: CardinalFace = signX > 0 ? 'left' : 'right';
+    const sOff = allocateFaceOffset(usedFaceSlots, source.id, sFace, topo, signX > 0 ? 1 : -1);
+    const tOff = allocateFaceOffset(usedFaceSlots, target.id, tFace, topo, 0);
+    chosen = buildVH(sOff, tOff);
+  } else {
+    const sFace: CardinalFace = signX > 0 ? 'right' : 'left';
+    const tFace: CardinalFace = signY > 0 ? 'top' : 'bottom';
+    const sOff = allocateFaceOffset(usedFaceSlots, source.id, sFace, topo, 0);
+    const tOff = allocateFaceOffset(usedFaceSlots, target.id, tFace, topo, signX > 0 ? -1 : 1);
+    chosen = buildHV(sOff, tOff);
+  }
 
   const geom: EdgeGeometry = {
     isSelfLoop: false,
@@ -634,7 +802,7 @@ function routeOrthogonalBlockEdge(
   };
 
   return {
-    effectiveCurve: chosen === vh ? -60 : 60,
+    effectiveCurve: useVH ? -60 : 60,
     geom,
     anchorPos: chosen.anchor,
     arrowPoint: chosen.arrow,
@@ -653,7 +821,8 @@ function computeSmartCurveOffsetSFG(
   target: SFGNode,
   allNodes: SFGNode[],
   allEdges: SFGEdge[],
-  alreadyRoutedMidpoints: Point[]
+  alreadyRoutedMidpoints: Point[],
+  prevOffset: number | undefined
 ): number {
   if (edge.manualCurve && edge.curveOffset !== undefined) {
     return edge.curveOffset;
@@ -691,6 +860,7 @@ function computeSmartCurveOffsetSFG(
   const obstacles = allNodes.filter((n) => n.id !== source.id && n.id !== target.id);
 
   const candidateSet = new Set<number>();
+  if (prevOffset !== undefined) candidateSet.add(prevOffset);
   if (revDir.length > 0) {
     for (const c of [48, -48, 92, -92, 145, -145, 210, -210]) candidateSet.add(c);
   } else {
@@ -761,11 +931,11 @@ function computeSmartCurveOffsetSFG(
       penalty += 8000;
     }
 
-    if (isFeedback && curveMid.y < midY) {
-      penalty += 180;
-    }
-    if (isFeedforwardSkip && curveMid.y > midY) {
-      penalty += 180;
+    if (isFeedback && curveMid.y < midY) penalty += 180;
+    if (isFeedforwardSkip && curveMid.y > midY) penalty += 180;
+
+    if (prevOffset !== undefined && Math.sign(cand) === Math.sign(prevOffset)) {
+      penalty -= Math.max(0, 700 - Math.abs(cand - prevOffset) * 8);
     }
 
     penalty += Math.abs(cand) * 0.45;
@@ -836,7 +1006,11 @@ function resolveLabelCollisions(items: RoutedEdge[], nodes: SFGNode[]): void {
   }
 }
 
-export function routeGraphEdges(graph: SFGGraph, viewMode: DiagramViewMode): {
+export function routeGraphEdges(
+  graph: SFGGraph,
+  viewMode: DiagramViewMode,
+  prevRoutes?: Map<string, number>
+): {
   routedEdges: RoutedEdge[];
   nodeTopology: Map<string, NodeTopologyInfo>;
 } {
@@ -847,9 +1021,10 @@ export function routeGraphEdges(graph: SFGGraph, viewMode: DiagramViewMode): {
   const routedEdges: RoutedEdge[] = [];
   const routedMidpoints: Point[] = [];
   const placedBoxes: PlacedBox[] = [];
+  const placedSegments: PlacedSegment[] = [];
+  const usedFaceSlots = new Map<string, Set<number>>();
   const isSoleEdge = graph.edges.length === 1;
 
-  // Route shorter direct edges first, then longer spans
   const ordered = [...graph.edges].sort((a, b) => {
     const sa = nodeMap.get(a.source);
     const ta = nodeMap.get(a.target);
@@ -871,6 +1046,7 @@ export function routeGraphEdges(graph: SFGGraph, viewMode: DiagramViewMode): {
     const targetIsSumming = tgtInfo?.blockVisual === 'summing';
     const gainInfo = analyzeEdgeGainDisplay(edge, targetIsSumming, viewMode, isSoleEdge);
     const box = estimateLabelBox(edge.gain, gainInfo.displayLatex, gainInfo.isUnityWire, viewMode);
+    const prevOff = prevRoutes?.get(edge.id);
 
     if (viewMode === 'block') {
       const ortho = routeOrthogonalBlockEdge(
@@ -881,9 +1057,19 @@ export function routeGraphEdges(graph: SFGGraph, viewMode: DiagramViewMode): {
         graph.edges,
         nodeTopology,
         placedBoxes,
+        placedSegments,
+        usedFaceSlots,
         box,
+        prevOff,
         gainInfo.signAtTarget
       );
+
+      if (ortho.geom.polyline) {
+        const pts = ortho.geom.polyline;
+        for (let i = 0; i < pts.length - 1; i++) {
+          placedSegments.push({ a: pts[i], b: pts[i + 1] });
+        }
+      }
 
       if (!gainInfo.isUnityWire && box.w > 0) {
         placedBoxes.push({
@@ -917,7 +1103,8 @@ export function routeGraphEdges(graph: SFGGraph, viewMode: DiagramViewMode): {
         tgt,
         graph.nodes,
         graph.edges,
-        routedMidpoints
+        routedMidpoints,
+        prevOff
       );
 
       const geom = computeEdgeGeometry(src, tgt, effectiveCurve, NODE_RADIUS, NODE_RADIUS);

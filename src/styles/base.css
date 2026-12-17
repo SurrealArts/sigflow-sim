@@ -48,7 +48,7 @@ textarea {
   border: 0;
 }
 
-/* Native modal dialog rules per Modern Web Guidance */
+/* Native modal dialog rules + top-layer animations per Modern Web Guidance */
 dialog:modal {
   overscroll-behavior: contain;
 }
@@ -58,6 +58,22 @@ dialog::backdrop {
   overscroll-behavior: contain;
   background: rgba(8, 12, 22, 0.58);
   backdrop-filter: blur(4px);
+}
+
+dialog.ref-dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 220ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.ref-dialog::backdrop {
+  opacity: 0;
+  transition-property: opacity, display, overlay;
+  transition-duration: 200ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
 }
 
 dialog.ref-dialog[open] {
@@ -71,6 +87,32 @@ dialog.ref-dialog[open] {
   background: var(--bg-surface);
   color: var(--text-primary);
   box-shadow: var(--shadow-lg);
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+dialog.ref-dialog[open]::backdrop {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.ref-dialog {
+    transform: scale(0.95) translateY(8px);
+  }
+  dialog.ref-dialog[open] {
+    transform: scale(1) translateY(0);
+
+    @starting-style {
+      transform: scale(0.95) translateY(8px);
+    }
+  }
 }
 
 /* Reusable button & control primitives */
@@ -124,6 +166,7 @@ dialog.ref-dialog[open] {
   .btn:not([aria-disabled='true']):hover {
     background: var(--bg-surface-2);
     border-color: var(--border-strong);
+    box-shadow: var(--shadow-sm);
   }
   .btn[aria-pressed='true']:hover {
     background: var(--accent-soft);
@@ -137,18 +180,52 @@ dialog.ref-dialog[open] {
     background: var(--danger-soft);
     border-color: var(--danger-color);
   }
+  .preset-select:hover {
+    border-color: var(--border-strong);
+  }
+  .chip-btn:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .btn,
+  .chip-btn,
+  .preset-select,
   .tab-btn,
   .step-card,
   .mason-item {
     transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      color 140ms ease,
-      box-shadow 140ms ease;
+      background-color 160ms ease-out,
+      border-color 160ms ease-out,
+      color 160ms ease-out,
+      box-shadow 160ms ease-out,
+      transform 160ms ease-out,
+      scale 180ms linear(0, 0.45 18%, 1.06 42%, 0.98 70%, 1);
+  }
+
+  @media (hover: hover) {
+    .btn:not([aria-disabled='true']):hover,
+    .chip-btn:hover {
+      transform: translateY(-1px);
+    }
+    .step-card:hover,
+    .mason-item:hover {
+      transform: translateY(-1px);
+    }
+  }
+
+  .btn:not([aria-disabled='true']):active,
+  .chip-btn:active,
+  .tab-btn:active {
+    scale: 0.95;
+  }
+
+  .step-card:active,
+  .mason-item:active {
+    scale: 0.985;
   }
 }
 

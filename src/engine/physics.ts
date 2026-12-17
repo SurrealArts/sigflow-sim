@@ -21,12 +21,12 @@ export interface PhysicsConfig {
 
 export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = {
   spineY: 260,
-  springK: 0.075,
-  railK: 0.28,
-  repelK: 2600,
-  damping: 0.74,
+  springK: 0.042,
+  railK: 0.14,
+  repelK: 2200,
+  damping: 0.82,
   restLength: 175,
-  minLinearDx: 120
+  minLinearDx: 125
 };
 
 export function computeSpineY(nodes: SFGNode[]): number {
@@ -62,7 +62,8 @@ export function stepPhysics(
   bodies: PhysicsBody[],
   draggedNodeId: string | null,
   draggedPos: { x: number; y: number } | null,
-  config: PhysicsConfig
+  config: PhysicsConfig,
+  dtScale = 1
 ): {
   nextNodes: SFGNode[];
   nextBodies: PhysicsBody[];
@@ -80,6 +81,7 @@ export function stepPhysics(
     };
   }
 
+  const dt = Math.max(0.25, Math.min(1.6, dtScale));
   const layers = computeTopologicalLayers({ nodes, edges });
   const bodyMap = new Map<string, PhysicsBody>();
   const nextBodies: PhysicsBody[] = bodies.map((b) => {
@@ -88,7 +90,6 @@ export function stepPhysics(
     return clone;
   });
 
-  // Ensure every node has a body
   for (const n of nodes) {
     if (!bodyMap.has(n.id)) {
       const nb = { id: n.id, x: n.x, y: n.y, vx: 0, vy: 0 };
@@ -101,7 +102,6 @@ export function stepPhysics(
   const forces = new Map<string, { fx: number; fy: number }>();
   for (const n of nodes) forces.set(n.id, { fx: 0, fy: 0 });
 
-  // Update spineY if dragging a linear node vertically
   let nextSpineY = config.spineY;
   if (draggedNodeId && draggedPos) {
     const draggedBody = bodyMap.get(draggedNodeId);
@@ -113,7 +113,8 @@ export function stepPhysics(
       draggedBody.vy = 0;
     }
     if (draggedNode && draggedNode.linear !== false) {
-      nextSpineY = config.spineY + (draggedPos.y - config.spineY) * 0.25;
+      const follow = 1 - Math.pow(0.84, dt);
+      nextSpineY = config.spineY + (draggedPos.y - config.spineY) * follow;
     }
   }
 
@@ -127,7 +128,7 @@ export function stepPhysics(
     const lA = layers.get(e.source) ?? 0;
     const lB = layers.get(e.target) ?? 0;
     const span = Math.max(1, Math.abs(lB - lA));
-    const k = span > 1 ? config.springK * 0.2 : config.springK;
+    const k = span > 1 ? config.springK * 0.18 : config.springK;
     const targetLen = span * config.restLength;
 
     const dx = bB.x - bA.x;
@@ -170,14 +171,13 @@ export function stepPhysics(
     const dx = bB.x - bA.x;
     const targetDx = config.restLength;
     const diff = dx - targetDx;
-    // Strong enforcement if closer than minLinearDx, gentle spacing otherwise
-    const kOrder = dx < config.minLinearDx ? 0.22 : 0.055;
+    const kOrder = dx < config.minLinearDx ? 0.16 : 0.04;
     const fx = diff * kOrder;
     forces.get(nA.id)!.fx += fx;
     forces.get(nB.id)!.fx -= fx;
   }
 
-  // 3. Pairwise node repulsion (prevents overlap and keeps off-spine nodes crisp)
+  // 3. Pairwise node repulsion
   const repelRadius = 155;
   for (let i = 0; i < nodes.length; i++) {
     for (let j = i + 1; j < nodes.length; j++) {
@@ -194,7 +194,8 @@ export function stepPhysics(
         dist = 1;
       }
       if (dist < repelRadius) {
-        const strength = (config.repelK / (dist * dist + 140)) * ((repelRadius - dist) / repelRadius);
+        const strength =
+          (config.repelK / (dist * dist + 160)) * ((repelRadius - dist) / repelRadius);
         const rx = (dx / dist) * strength;
         const ry = (dy / dist) * strength;
         forces.get(nA.id)!.fx -= rx;
@@ -205,26 +206,30 @@ export function stepPhysics(
     }
   }
 
-  // 4. Integrate velocities & positions
+  // 4. Frame-rate independent damped integration with deadzone
   let kineticEnergy = 0;
-  const maxSpeed = 20;
+  const maxSpeed = 16;
+  const damp = Math.pow(config.damping, dt);
 
   for (const b of nextBodies) {
     if (b.id === draggedNodeId && draggedPos) {
       continue;
     }
     const f = forces.get(b.id)!;
-    b.vx = (b.vx + f.fx) * config.damping;
-    b.vy = (b.vy + f.fy) * config.damping;
+    b.vx = (b.vx + f.fx * dt) * damp;
+    b.vy = (b.vy + f.fy * dt) * damp;
 
     const speed = Math.hypot(b.vx, b.vy);
-    if (speed > maxSpeed) {
+    if (speed < 0.045) {
+      b.vx = 0;
+      b.vy = 0;
+    } else if (speed > maxSpeed) {
       b.vx = (b.vx / speed) * maxSpeed;
       b.vy = (b.vy / speed) * maxSpeed;
     }
 
-    b.x += b.vx;
-    b.y += b.vy;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
     kineticEnergy += b.vx * b.vx + b.vy * b.vy;
   }
 
@@ -237,7 +242,7 @@ export function stepPhysics(
     };
   });
 
-  const isSettled = !draggedNodeId && kineticEnergy < 0.03;
+  const isSettled = !draggedNodeId && kineticEnergy < 0.015;
 
   return {
     nextNodes,
