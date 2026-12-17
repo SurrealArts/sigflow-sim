@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp, GitMerge, Network, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ImportExportDialog, type ImportExportTab } from './components/ImportExportDialog';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MasonPanel, type MasonFocusSelection, buildMasonHighlight } from './components/MasonPanel';
 import { ReductionPanel } from './components/ReductionPanel';
@@ -17,13 +18,14 @@ import {
   collapseBlockToNode,
   createBlankGraph,
   expandNodeToBlock,
+  flipEdgeGainSign,
   nextNodeLabel,
   spawnBlockOnCanvas,
   spawnNodeOnCanvas,
+  spawnSummingJunction,
   swapInputOutputRoles,
   toggleEdgeWireOrBlock
 } from './utils/graphOps';
-import { routeGraphEdges } from './utils/routing';
 
 type ActiveTab = 'edit' | 'reduction' | 'mason';
 type SheetState = 'minimized' | 'half' | 'expanded';
@@ -36,6 +38,7 @@ function loadInitialState(): {
   presetId: string;
   viewMode: DiagramViewMode;
   physicsEnabled: boolean;
+  componentScale: number;
 } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -45,13 +48,20 @@ function loadInitialState(): {
         presetId?: string;
         viewMode?: DiagramViewMode;
         physicsEnabled?: boolean;
+        componentScale?: number;
       };
       if (parsed.graph && Array.isArray(parsed.graph.nodes) && Array.isArray(parsed.graph.edges)) {
         return {
           graph: parsed.graph,
           presetId: parsed.presetId ?? 'custom',
           viewMode: parsed.viewMode === 'sfg' ? 'sfg' : 'block',
-          physicsEnabled: parsed.physicsEnabled ?? true
+          physicsEnabled: parsed.physicsEnabled ?? true,
+          componentScale:
+            typeof parsed.componentScale === 'number' &&
+            parsed.componentScale >= 0.7 &&
+            parsed.componentScale <= 1.5
+              ? parsed.componentScale
+              : 1
         };
       }
     }
@@ -62,7 +72,8 @@ function loadInitialState(): {
     graph: cloneGraph(PRESETS[0].graph),
     presetId: PRESETS[0].id,
     viewMode: 'block',
-    physicsEnabled: true
+    physicsEnabled: true,
+    componentScale: 1
   };
 }
 
@@ -87,6 +98,7 @@ export default function App() {
   const [graph, setGraph] = useState<SFGGraph>(initial.graph);
   const [activePresetId, setActivePresetId] = useState<string>(initial.presetId);
   const [viewMode, setViewMode] = useState<DiagramViewMode>(initial.viewMode);
+  const [componentScale, setComponentScale] = useState<number>(initial.componentScale);
   const [physicsEnabled, setPhysicsEnabled] = useState<boolean>(initial.physicsEnabled);
   const [history, setHistory] = useState<SFGGraph[]>([initial.graph]);
   const [historyIdx, setHistoryIdx] = useState<number>(0);
@@ -103,11 +115,14 @@ export default function App() {
   const [masonSelection, setMasonSelection] = useState<MasonFocusSelection>({ kind: 'all' });
 
   const [refOpen, setRefOpen] = useState(false);
+  const [ioDialog, setIoDialog] = useState<{ open: boolean; tab: ImportExportTab }>({
+    open: false,
+    tab: 'export'
+  });
   const [statusMessage, setStatusMessage] = useState('');
   const [isDarkResolved, setIsDarkResolved] = useState<boolean>(getInitialResolvedDark);
 
   const canvasRef = useRef<SFGCanvasHandle>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Persist graph & preferences (debounced 300ms to prevent main-thread stutter)
   useEffect(() => {
@@ -115,14 +130,14 @@ export default function App() {
       try {
         localStorage.setItem(
           STORAGE_KEY,
-          JSON.stringify({ graph, presetId: activePresetId, viewMode, physicsEnabled })
+          JSON.stringify({ graph, presetId: activePresetId, viewMode, physicsEnabled, componentScale })
         );
       } catch {
         // ignore quota errors
       }
     }, 300);
     return () => window.clearTimeout(id);
-  }, [graph, activePresetId, viewMode, physicsEnabled]);
+  }, [graph, activePresetId, viewMode, physicsEnabled, componentScale]);
 
   // Sync theme with OS preference & other tabs (Modern Web Guidance)
   useEffect(() => {
@@ -335,7 +350,19 @@ export default function App() {
     setStatusMessage(`Spawned block ${res.gain}`);
   };
 
+  const handleSpawnSumAt = (x: number, y: number) => {
+    const res = spawnSummingJunction(graph, x, y);
+    commitGraph(res.graph);
+    setSelectedNodeId(res.createdNodeId);
+    setSelectedEdgeId(null);
+    setStatusMessage(`Added summing junction ${res.label} (⊕)`);
+  };
+
   const handleAddAtCanvas = (x: number, y: number) => {
+    if (mode === 'add-sum') {
+      handleSpawnSumAt(x, y);
+      return;
+    }
     if (viewMode === 'block') {
       handleSpawnBlockAt(x, y);
     } else {
@@ -442,7 +469,7 @@ export default function App() {
 
   const handleUpdateNode = (
     nodeId: string,
-    patch: Partial<Pick<SFGNode, 'label' | 'role' | 'linear'>>
+    patch: Partial<Pick<SFGNode, 'label' | 'role' | 'linear' | 'nodeKind'>>
   ) => {
     const nextNodes = graph.nodes.map((n) => {
       if (n.id === nodeId) return { ...n, ...patch };
@@ -482,19 +509,7 @@ export default function App() {
   const handleFlipEdgeSign = (edgeId: string) => {
     const edge = graph.edges.find((e) => e.id === edgeId);
     if (!edge) return;
-    const g = edge.gain.trim();
-    let nextGain: string;
-    if (g.startsWith('-(') && g.endsWith(')')) {
-      nextGain = g.slice(2, -1);
-    } else if (g.startsWith('-') && !/[+-]/.test(g.slice(1))) {
-      nextGain = g.slice(1);
-    } else if (g.startsWith('+')) {
-      nextGain = `-${g.slice(1)}`;
-    } else if (/[+-]/.test(g)) {
-      nextGain = `-(${g})`;
-    } else {
-      nextGain = `-${g}`;
-    }
+    const nextGain = flipEdgeGainSign(edge.gain);
     handleUpdateEdgeGain(edgeId, nextGain);
     setStatusMessage(`Flipped gain sign to ${nextGain}`);
   };
@@ -570,108 +585,28 @@ export default function App() {
     window.requestAnimationFrame(() => canvasRef.current?.fitView());
   };
 
-  const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(graph, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sigflow-${activePresetId}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setStatusMessage('Exported JSON diagram');
+  const handleImportGraph = (imported: SFGGraph, sourceLabel: string) => {
+    commitGraph(imported, 'custom');
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setReductionStepIdx(0);
+    setReductionPhase('after');
+    setMasonSelection({ kind: 'all' });
+    setStatusMessage(`Imported diagram from ${sourceLabel}`);
+    window.requestAnimationFrame(() => canvasRef.current?.fitView());
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const handleCopyText = async (text: string, label = 'LaTeX') => {
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as SFGGraph;
-      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
-        throw new Error('Invalid SFG JSON schema');
-      }
-      commitGraph(parsed, 'custom');
-      setSelectedNodeId(null);
-      setSelectedEdgeId(null);
-      setStatusMessage(`Imported ${file.name}`);
-      window.requestAnimationFrame(() => canvasRef.current?.fitView());
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Failed to import JSON');
-    }
-  };
-
-  const handleExportSvg = () => {
-    const { routedEdges } = routeGraphEdges(graph, viewMode);
-    const pad = 90;
-    const xs = [
-      ...graph.nodes.map((n) => n.x),
-      ...routedEdges.map((r) => r.anchorPos.x)
-    ];
-    const ys = [
-      ...graph.nodes.map((n) => n.y),
-      ...routedEdges.map((r) => r.anchorPos.y)
-    ];
-    const minX = (xs.length ? Math.min(...xs) : 0) - pad;
-    const minY = (ys.length ? Math.min(...ys) : 0) - pad;
-    const maxX = (xs.length ? Math.max(...xs) : 600) + pad;
-    const maxY = (ys.length ? Math.max(...ys) : 400) + pad;
-    const width = Math.max(300, maxX - minX);
-    const height = Math.max(240, maxY - minY);
-
-    const edgesMarkup = routedEdges
-      .map((r) => {
-        const boxMarkup =
-          viewMode === 'block' && r.isUnityWire
-            ? ''
-            : viewMode === 'block'
-              ? `<rect x="${(r.anchorPos.x - 28).toFixed(1)}" y="${(r.anchorPos.y - 16).toFixed(1)}" width="56" height="32" rx="6" fill="#ffffff" stroke="#475569" stroke-width="1.6" />
-                 <text x="${r.anchorPos.x.toFixed(1)}" y="${r.anchorPos.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="monospace" font-size="13" font-weight="600" fill="#0f172a">${escapeXml(r.edge.gain.replace(/^-/, ''))}</text>`
-              : `<text x="${r.anchorPos.x.toFixed(1)}" y="${r.anchorPos.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="monospace" font-size="13" font-weight="600" fill="#0f172a">${escapeXml(r.edge.gain)}</text>`;
-
-        return `
-          <path d="${r.geom.pathD}" fill="none" stroke="#475569" stroke-width="2" />
-          <polygon points="-7,-4.5 7,0 -7,4.5" transform="translate(${r.arrowPoint.x.toFixed(1)},${r.arrowPoint.y.toFixed(1)}) rotate(${r.arrowAngleDeg.toFixed(1)})" fill="#475569" />
-          ${boxMarkup}
-        `;
-      })
-      .join('');
-
-    const nodesMarkup = graph.nodes
-      .map((n) => {
-        const stroke = n.role === 'input' ? '#059669' : n.role === 'output' ? '#d97706' : '#0f172a';
-        const fill = n.role === 'input' ? '#ecfdf5' : n.role === 'output' ? '#fffbeb' : '#ffffff';
-        return `
-          <circle cx="${n.x}" cy="${n.y}" r="20" fill="${fill}" stroke="${stroke}" stroke-width="2.5" />
-          <text x="${n.x}" y="${n.y}" text-anchor="middle" dominant-baseline="central" font-family="monospace" font-size="12" font-weight="700" fill="#0f172a">${escapeXml(n.label)}</text>
-        `;
-      })
-      .join('');
-
-    const svg = `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${width} ${height}" width="${width}" height="${height}">
-  <rect x="${minX}" y="${minY}" width="${width}" height="${height}" fill="#ffffff" />
-  ${edgesMarkup}
-  ${nodesMarkup}
-</svg>`;
-
-    const blob = new Blob([svg], { type: 'image/svg+xml' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sigflow-${activePresetId}-${viewMode}.svg`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setStatusMessage('Exported SVG diagram');
-  };
-
-  const handleCopyLatex = async (latex: string) => {
-    try {
-      await navigator.clipboard.writeText(latex);
-      setStatusMessage('LaTeX copied to clipboard');
+      await navigator.clipboard.writeText(text);
+      setStatusMessage(`${label} copied to clipboard`);
     } catch {
       setStatusMessage('Clipboard access denied');
     }
+  };
+
+  const handleCopyLatex = async (latex: string) => {
+    await handleCopyText(latex, 'LaTeX');
   };
 
   // Global keyboard shortcuts
@@ -705,6 +640,7 @@ export default function App() {
       const k = e.key.toLowerCase();
       if (k === 'v') setMode('select');
       else if (k === 'n') setMode('add-node');
+      else if (k === 's' && viewMode === 'block') setMode('add-sum');
       else if (k === 'b') setMode('add-edge');
       else if (k === 'x') setMode('delete');
       else if (k === 'p') setPhysicsEnabled((p) => !p);
@@ -716,7 +652,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, handleDeleteEdge, handleDeleteNode, redo, selectedEdgeId, selectedNodeId, undo]);
+  }, [activeTab, handleDeleteEdge, handleDeleteNode, redo, selectedEdgeId, selectedNodeId, undo, viewMode]);
 
   const currentReductionStep =
     reductionResult.ok && reductionResult.steps.length > 0
@@ -766,9 +702,15 @@ export default function App() {
         viewMode={viewMode}
         onViewModeChange={(vm) => {
           setViewMode(vm);
+          if (vm === 'sfg' && mode === 'add-sum') setMode('add-node');
           setStatusMessage(
             vm === 'block' ? 'Converted to Block Diagram view' : 'Converted to Signal Flow Graph view'
           );
+        }}
+        componentScale={componentScale}
+        onComponentScaleChange={(s) => {
+          setComponentScale(s);
+          setStatusMessage(`Component scale set to ${Math.round(s * 100)}%`);
         }}
         physicsEnabled={physicsEnabled}
         onTogglePhysics={() => {
@@ -793,22 +735,12 @@ export default function App() {
         onRedo={redo}
         onFitView={() => canvasRef.current?.fitView()}
         onAutoLayout={handleAutoLayout}
-        onImportJson={() => fileInputRef.current?.click()}
-        onExportJson={handleExportJson}
-        onExportSvg={handleExportSvg}
+        onOpenImport={() => setIoDialog({ open: true, tab: 'import' })}
+        onOpenExportAs={() => setIoDialog({ open: true, tab: 'export' })}
         onOpenReference={() => setRefOpen(true)}
         isDarkResolved={isDarkResolved}
         onToggleTheme={toggleTheme}
         statusMessage={statusMessage}
-      />
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="application/json,.json"
-        className="sr-only"
-        aria-label="Import diagram JSON file"
-        onChange={handleImportFile}
       />
 
       <main className={`workbench sheet-state-${sheetState}`}>
@@ -817,6 +749,7 @@ export default function App() {
             ref={canvasRef}
             graph={canvasGraph}
             viewMode={viewMode}
+            componentScale={componentScale}
             physicsEnabled={physicsEnabled}
             editable={activeTab === 'edit'}
             mode={mode}
@@ -981,6 +914,10 @@ export default function App() {
                 onDeleteEdge={handleDeleteEdge}
                 onQuickSpawnBlock={() => handleSpawnBlockAt(360, 260)}
                 onQuickSpawnNode={() => handleSpawnNodeAt(360, 260)}
+                onQuickSpawnSum={() => {
+                  if (viewMode !== 'block') setViewMode('block');
+                  handleSpawnSumAt(360, 260);
+                }}
                 onNewBlank={handleNewBlank}
               />
             )}
@@ -1013,16 +950,24 @@ export default function App() {
         </aside>
       </main>
 
+      <ImportExportDialog
+        open={ioDialog.open}
+        initialTab={ioDialog.tab}
+        graph={graph}
+        viewMode={viewMode}
+        componentScale={componentScale}
+        presetName={
+          PRESETS.find((p) => p.id === activePresetId)?.name ??
+          (activePresetId === 'blank' ? 'Blank Diagram' : 'Custom Diagram')
+        }
+        finalLatex={masonResult.ok ? masonResult.finalLatex : undefined}
+        onImportGraph={handleImportGraph}
+        onCopyText={handleCopyText}
+        onStatus={setStatusMessage}
+        onClose={() => setIoDialog((prev) => ({ ...prev, open: false }))}
+      />
+
       <ReferenceDialog open={refOpen} onClose={() => setRefOpen(false)} />
     </div>
   );
-}
-
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }

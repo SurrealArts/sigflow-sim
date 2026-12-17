@@ -259,6 +259,90 @@ export function toggleEdgeWireOrBlock(
   };
 }
 
+export function spawnSummingJunction(
+  graph: SFGGraph,
+  x: number,
+  y: number
+): { graph: SFGGraph; createdNodeId: string; label: string } {
+  const nodeIds = new Set(graph.nodes.map((n) => n.id));
+  const id = makeId('n', nodeIds);
+  const label = nextNodeLabel(graph.nodes, 'X');
+
+  const linearNodes = graph.nodes.filter((n) => n.linear !== false);
+  const avgY =
+    linearNodes.length > 0
+      ? Math.round(linearNodes.reduce((acc, n) => acc + n.y, 0) / linearNodes.length)
+      : y;
+  const nearSpine = linearNodes.length > 0 && Math.abs(y - avgY) < 60;
+  const spawnY = nearSpine ? avgY : y;
+
+  const newNode: SFGNode = {
+    id,
+    label,
+    x,
+    y: spawnY,
+    role: 'internal',
+    linear: nearSpine,
+    nodeKind: 'summing'
+  };
+
+  return {
+    graph: {
+      nodes: [...graph.nodes, newNode],
+      edges: graph.edges.map((e) => ({ ...e }))
+    },
+    createdNodeId: id,
+    label
+  };
+}
+
+export function flipEdgeGainSign(rawGain: string): string {
+  const trimmed = rawGain.trim();
+  if (!trimmed) return '-1';
+
+  const hasTopLevelAddSub = (expr: string): boolean => {
+    let depth = 0;
+    for (let i = 0; i < expr.length; i++) {
+      const ch = expr[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      else if (depth === 0 && (ch === '+' || ch === '-') && i > 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (trimmed.startsWith('-(') && trimmed.endsWith(')')) {
+    let depth = 0;
+    let closesAtEnd = true;
+    for (let i = 1; i < trimmed.length; i++) {
+      if (trimmed[i] === '(') depth++;
+      else if (trimmed[i] === ')') depth--;
+      if (depth === 0 && i < trimmed.length - 1) {
+        closesAtEnd = false;
+        break;
+      }
+    }
+    if (closesAtEnd) {
+      return trimmed.slice(2, -1).trim();
+    }
+  }
+
+  if (trimmed.startsWith('-')) {
+    const rest = trimmed.slice(1).trim();
+    if (!hasTopLevelAddSub(rest)) {
+      return rest;
+    }
+    return `-(${trimmed})`;
+  }
+
+  if (hasTopLevelAddSub(trimmed)) {
+    return `-(${trimmed})`;
+  }
+  return `-${trimmed}`;
+}
+
 export function swapInputOutputRoles(graph: SFGGraph): SFGGraph {
   const input = graph.nodes.find((n) => n.role === 'input');
   const output = graph.nodes.find((n) => n.role === 'output');

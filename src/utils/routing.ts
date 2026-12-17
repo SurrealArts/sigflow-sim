@@ -49,9 +49,13 @@ export function analyzeNodeTopology(graph: SFGGraph): Map<string, NodeTopologyIn
   for (const n of graph.nodes) {
     const info = map.get(n.id)!;
     if (n.role === 'input') {
-      info.blockVisual = info.inDeg >= 1 ? 'summing' : 'input';
+      info.blockVisual = n.nodeKind === 'summing' || info.inDeg >= 1 ? 'summing' : 'input';
     } else if (n.role === 'output') {
       info.blockVisual = 'output';
+    } else if (n.nodeKind === 'summing') {
+      info.blockVisual = 'summing';
+    } else if (n.nodeKind === 'takeoff') {
+      info.blockVisual = 'pickoff';
     } else if (info.inDeg >= 2) {
       info.blockVisual = 'summing';
     } else if (info.inDeg === 1 && info.outDeg >= 2) {
@@ -65,12 +69,13 @@ export function analyzeNodeTopology(graph: SFGGraph): Map<string, NodeTopologyIn
 
 function getBlockPortRadii(
   node: SFGNode,
-  topo: Map<string, NodeTopologyInfo>
+  topo: Map<string, NodeTopologyInfo>,
+  componentScale = 1
 ): { rx: number; ry: number } {
   const bv = topo.get(node.id)?.blockVisual ?? 'junction';
-  if (bv === 'input' || bv === 'output') return { rx: 23, ry: 17 };
-  if (bv === 'summing') return { rx: 16, ry: 16 };
-  return { rx: 6.5, ry: 6.5 };
+  if (bv === 'input' || bv === 'output') return { rx: 23 * componentScale, ry: 17 * componentScale };
+  if (bv === 'summing') return { rx: 16 * componentScale, ry: 16 * componentScale };
+  return { rx: 6.5 * componentScale, ry: 6.5 * componentScale };
 }
 
 function analyzeEdgeGainDisplay(
@@ -150,21 +155,22 @@ function estimateLabelBox(
   gain: string,
   displayLatex: string,
   isUnityWire: boolean,
-  viewMode: DiagramViewMode
+  viewMode: DiagramViewMode,
+  componentScale = 1
 ): { w: number; h: number; hasFraction: boolean } {
   const hasFraction = displayLatex.includes('\\frac');
   if (isUnityWire) return { w: 0, h: 0, hasFraction };
   const cleanLen = Math.max(1, gain.trim().length);
   if (viewMode === 'block') {
     return {
-      w: Math.max(60, Math.min(185, 34 + cleanLen * 8.4)),
-      h: hasFraction ? 56 : 42,
+      w: Math.max(60, Math.min(185, 34 + cleanLen * 8.4)) * componentScale,
+      h: (hasFraction ? 58 : 42) * componentScale,
       hasFraction
     };
   }
   return {
-    w: Math.max(42, Math.min(155, 26 + cleanLen * 7.2)),
-    h: hasFraction ? 44 : 30,
+    w: Math.max(42, Math.min(155, 26 + cleanLen * 7.2)) * componentScale,
+    h: (hasFraction ? 48 : 30) * componentScale,
     hasFraction
   };
 }
@@ -292,7 +298,8 @@ function routeOrthogonalBlockEdge(
   usedFaceSlots: Map<string, Set<number>>,
   box: { w: number; h: number },
   prevOffset: number | undefined,
-  signAtTarget?: '+' | '-'
+  signAtTarget?: '+' | '-',
+  componentScale = 1
 ): {
   effectiveCurve: number;
   geom: EdgeGeometry;
@@ -301,8 +308,8 @@ function routeOrthogonalBlockEdge(
   arrowAngleDeg: number;
   signPos?: Point;
 } {
-  const srcR = getBlockPortRadii(source, topo);
-  const tgtR = getBlockPortRadii(target, topo);
+  const srcR = getBlockPortRadii(source, topo, componentScale);
+  const tgtR = getBlockPortRadii(target, topo, componentScale);
   const obstacles = allNodes.filter((n) => n.id !== source.id && n.id !== target.id);
 
   // Case 1: Self-loop (square 4-corner path above node)
@@ -977,12 +984,16 @@ function computeSmartCurveOffsetSFG(
 // 3. SHARED COLLISION RESOLVER & ENTRYPOINT
 // =========================================================================
 
-function resolveLabelCollisions(items: RoutedEdge[], nodes: SFGNode[]): void {
+function resolveLabelCollisions(
+  items: RoutedEdge[],
+  nodes: SFGNode[],
+  componentScale = 1
+): void {
   const active = items.filter((it) => !it.isUnityWire && it.boxWidth > 0);
   if (active.length === 0) return;
 
-  const pad = 12;
-  const nodeClear = NODE_RADIUS + 22;
+  const pad = 12 * Math.max(0.8, componentScale);
+  const nodeClear = (NODE_RADIUS + 22) * Math.max(0.8, componentScale);
 
   for (let pass = 0; pass < 10; pass++) {
     for (let i = 0; i < active.length; i++) {
@@ -1033,7 +1044,8 @@ function resolveLabelCollisions(items: RoutedEdge[], nodes: SFGNode[]): void {
 export function routeGraphEdges(
   graph: SFGGraph,
   viewMode: DiagramViewMode,
-  prevRoutes?: Map<string, number>
+  prevRoutes?: Map<string, number>,
+  componentScale = 1
 ): {
   routedEdges: RoutedEdge[];
   nodeTopology: Map<string, NodeTopologyInfo>;
@@ -1074,7 +1086,13 @@ export function routeGraphEdges(
     const tgtInfo = nodeTopology.get(tgt.id);
     const targetIsSumming = tgtInfo?.blockVisual === 'summing';
     const gainInfo = analyzeEdgeGainDisplay(edge, targetIsSumming, viewMode, isSoleEdge);
-    const box = estimateLabelBox(edge.gain, gainInfo.displayLatex, gainInfo.isUnityWire, viewMode);
+    const box = estimateLabelBox(
+      edge.gain,
+      gainInfo.displayLatex,
+      gainInfo.isUnityWire,
+      viewMode,
+      componentScale
+    );
     const prevOff = prevRoutes?.get(edge.id);
 
     if (viewMode === 'block') {
@@ -1090,7 +1108,8 @@ export function routeGraphEdges(
         usedFaceSlots,
         box,
         prevOff,
-        gainInfo.signAtTarget
+        gainInfo.signAtTarget,
+        componentScale
       );
 
       if (ortho.geom.polyline) {
@@ -1136,7 +1155,8 @@ export function routeGraphEdges(
         prevOff
       );
 
-      const geom = computeEdgeGeometry(src, tgt, effectiveCurve, NODE_RADIUS, NODE_RADIUS);
+      const nodeR = NODE_RADIUS * componentScale;
+      const geom = computeEdgeGeometry(src, tgt, effectiveCurve, nodeR, nodeR);
       let anchorPos: Point = { x: geom.labelPoint.x, y: geom.labelPoint.y };
 
       // For straight diagonal SFG branches (e.g. Bridge Network G1, G2, G5, G6),
@@ -1180,7 +1200,7 @@ export function routeGraphEdges(
     if (r) routedEdges.push(r);
   }
 
-  resolveLabelCollisions(routedEdges, graph.nodes);
+  resolveLabelCollisions(routedEdges, graph.nodes, componentScale);
 
   return { routedEdges, nodeTopology };
 }

@@ -1,5 +1,4 @@
 import type { SFGEdge, SFGNode } from '../types/graph';
-import { computeTopologicalLayers } from '../utils/geometry';
 
 export interface PhysicsBody {
   id: string;
@@ -82,7 +81,6 @@ export function stepPhysics(
   }
 
   const dt = Math.max(0.25, Math.min(1.6, dtScale));
-  const layers = computeTopologicalLayers({ nodes, edges });
   const bodyMap = new Map<string, PhysicsBody>();
   const nextBodies: PhysicsBody[] = bodies.map((b) => {
     const clone = { ...b };
@@ -118,43 +116,15 @@ export function stepPhysics(
     }
   }
 
-  // 1. Hooke's Law springs along edges
-  for (const e of edges) {
-    if (e.source === e.target) continue;
-    const bA = bodyMap.get(e.source);
-    const bB = bodyMap.get(e.target);
-    if (!bA || !bB) continue;
-
-    const lA = layers.get(e.source) ?? 0;
-    const lB = layers.get(e.target) ?? 0;
-    const span = Math.max(1, Math.abs(lB - lA));
-    const k = span > 1 ? config.springK * 0.18 : config.springK;
-    const targetLen = span * config.restLength;
-
-    const dx = bB.x - bA.x;
-    const dy = bB.y - bA.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const stretch = dist - targetLen;
-    const f = stretch * k;
-    const fx = (dx / dist) * f;
-    const fy = (dy / dist) * f;
-
-    const fA = forces.get(e.source)!;
-    const fB = forces.get(e.target)!;
-    fA.fx += fx;
-    fA.fy += fy;
-    fB.fx -= fx;
-    fB.fy -= fy;
-  }
-
-  // 2. Linear Spine Rail & Ordering forces
+  // 1. Linear Spine Rail & soft minimum-separation cushion (never skews user-positioned triangles/loops)
   const linearNodes = nodes
     .filter((n) => n.linear !== false)
     .sort((a, b) => {
-      const la = layers.get(a.id) ?? 0;
-      const lb = layers.get(b.id) ?? 0;
-      if (la !== lb) return la - lb;
-      return a.x - b.x;
+      const ax = bodyMap.get(a.id)?.x ?? a.x;
+      const bx = bodyMap.get(b.id)?.x ?? b.x;
+      if (Math.abs(ax - bx) > 1e-3) return ax - bx;
+      const roleOrder = (r: SFGNode['role']) => (r === 'input' ? 0 : r === 'output' ? 2 : 1);
+      return roleOrder(a.role) - roleOrder(b.role);
     });
 
   for (const n of linearNodes) {
@@ -163,22 +133,45 @@ export function stepPhysics(
     f.fy += (nextSpineY - b.y) * config.railK;
   }
 
+  // Keep linear nodes from crowding inside minLinearDx without pulling already-spaced nodes
   for (let i = 0; i < linearNodes.length - 1; i++) {
     const nA = linearNodes[i];
     const nB = linearNodes[i + 1];
     const bA = bodyMap.get(nA.id)!;
     const bB = bodyMap.get(nB.id)!;
     const dx = bB.x - bA.x;
-    const targetDx = config.restLength;
-    const diff = dx - targetDx;
-    const kOrder = dx < config.minLinearDx ? 0.14 : 0.04;
-    const fx = Math.max(-14, Math.min(14, diff * kOrder));
-    forces.get(nA.id)!.fx += fx;
-    forces.get(nB.id)!.fx -= fx;
+    if (dx < config.minLinearDx) {
+      const overlap = config.minLinearDx - dx;
+      const fx = Math.min(10, overlap * 0.11);
+      forces.get(nA.id)!.fx -= fx;
+      forces.get(nB.id)!.fx += fx;
+    }
   }
 
-  // 3. Pairwise node repulsion
-  const repelRadius = 155;
+  // 2. Subtle elastic neighbor nudge only while actively dragging a linear node
+  if (draggedNodeId && draggedPos) {
+    const draggedNode = nodeMap.get(draggedNodeId);
+    if (draggedNode && draggedNode.linear !== false) {
+      for (const e of edges) {
+        if (e.source === e.target) continue;
+        const otherId =
+          e.source === draggedNodeId ? e.target : e.target === draggedNodeId ? e.source : null;
+        if (!otherId) continue;
+        const otherNode = nodeMap.get(otherId);
+        if (!otherNode || otherNode.linear === false) continue;
+        const bDrag = bodyMap.get(draggedNodeId)!;
+        const bOther = bodyMap.get(otherId)!;
+        const dx = bDrag.x - bOther.x;
+        if (Math.abs(dx) < config.minLinearDx * 0.85) {
+          const dir = dx >= 0 ? -1 : 1;
+          forces.get(otherId)!.fx += dir * 1.4;
+        }
+      }
+    }
+  }
+
+  // 3. Tight anti-overlap repulsion only when nodes physically overlap (< 78px)
+  const repelRadius = 78;
   for (let i = 0; i < nodes.length; i++) {
     for (let j = i + 1; j < nodes.length; j++) {
       const nA = nodes[i];
@@ -195,7 +188,7 @@ export function stepPhysics(
       }
       if (dist < repelRadius) {
         const strength =
-          (config.repelK / (dist * dist + 160)) * ((repelRadius - dist) / repelRadius);
+          (1400 / (dist * dist + 140)) * ((repelRadius - dist) / repelRadius);
         const rx = (dx / dist) * strength;
         const ry = (dy / dist) * strength;
         forces.get(nA.id)!.fx -= rx;

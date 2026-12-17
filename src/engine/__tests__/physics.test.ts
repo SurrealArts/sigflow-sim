@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PRESETS } from '../../data/presets';
+import type { SFGNode } from '../../types/graph';
 import { autoLayoutGraph } from '../../utils/geometry';
 import {
   DEFAULT_PHYSICS_CONFIG,
@@ -127,5 +128,40 @@ describe('Reactive elastic physics and linearity constraints', () => {
       }
       expect(settled).toBe(true);
     }
+  });
+
+  it('preserves user-positioned off-spine triangle (X3-X4-X5 loop) without skewing X5 rightward', () => {
+    const nodes = [
+      { id: 'nR', label: 'R', x: 80, y: 260, role: 'input' as const, linear: true },
+      { id: 'n3', label: 'X3', x: 300, y: 260, role: 'internal' as const, linear: true },
+      { id: 'n4', label: 'X4', x: 480, y: 260, role: 'internal' as const, linear: true },
+      { id: 'n5', label: 'X5', x: 390, y: 390, role: 'internal' as const, linear: false },
+      { id: 'nY', label: 'Y', x: 660, y: 260, role: 'output' as const, linear: true }
+    ];
+    const edges = [
+      { id: 'e1', source: 'nR', target: 'n3', gain: '1' },
+      { id: 'e2', source: 'n3', target: 'n4', gain: 'G1' },
+      { id: 'e3', source: 'n4', target: 'n5', gain: 'G2' },
+      { id: 'e4', source: 'n5', target: 'n3', gain: '-H1' },
+      { id: 'e5', source: 'n4', target: 'nY', gain: '1' }
+    ];
+
+    let cur: SFGNode[] = nodes.map((n) => ({ ...n }));
+    let bodies = createPhysicsBodies(cur);
+    let spineY = computeSpineY(cur);
+    for (let i = 0; i < 120; i++) {
+      const res = stepPhysics(cur, edges, bodies, null, null, {
+        ...DEFAULT_PHYSICS_CONFIG,
+        spineY
+      });
+      cur = res.nextNodes;
+      bodies = res.nextBodies;
+      spineY = res.nextSpineY;
+      if (res.isSettled) break;
+    }
+
+    const x5 = cur.find((n) => n.id === 'n5')!;
+    expect(Math.abs(x5.x - 390)).toBeLessThan(1);
+    expect(Math.abs(x5.y - 390)).toBeLessThan(1);
   });
 });

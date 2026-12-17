@@ -43,6 +43,12 @@ export interface MasonHighlight {
   pathEdgeIds?: Set<string>;
   pathNodeIds?: Set<string>;
   loopHighlights?: Array<{ edgeIds: Set<string>; nodeIds: Set<string>; colorIndex: number }>;
+  excludedLoopEdgeIds?: Set<string>;
+  excludedLoopNodeIds?: Set<string>;
+  legend?: {
+    title: string;
+    items: Array<{ label: string; tone: 'path' | 'surviving' | 'excluded' | 'loop' }>;
+  };
   dimOthers?: boolean;
 }
 
@@ -63,6 +69,7 @@ export interface ReductionBannerInfo {
 interface SFGCanvasProps {
   graph: SFGGraph;
   viewMode: DiagramViewMode;
+  componentScale?: number;
   physicsEnabled: boolean;
   editable: boolean;
   mode: ToolMode;
@@ -104,6 +111,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   {
     graph,
     viewMode,
+    componentScale = 1,
     physicsEnabled,
     editable,
     mode,
@@ -169,9 +177,18 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   const wakePhysicsRef = useRef<() => void>(() => {});
   const onCommitNodesMoveRef = useRef(onCommitNodesMove);
   onCommitNodesMoveRef.current = onCommitNodesMove;
+  const commitTimerRef = useRef<number | null>(null);
   const prevRoutesRef = useRef<Map<string, number>>(new Map());
   const viewRef = useRef(view);
   viewRef.current = view;
+
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+      }
+    };
+  }, []);
 
   // Clear routing hysteresis when switching between Block and SFG coordinate conventions
   useEffect(() => {
@@ -223,12 +240,12 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   // Compute routed edges & topology using local liveNodes and routing hysteresis
   const liveGraph = useMemo(() => ({ nodes: liveNodes, edges: graph.edges }), [liveNodes, graph.edges]);
   const { routedEdges, nodeTopology } = useMemo(() => {
-    const res = routeGraphEdges(liveGraph, viewMode, prevRoutesRef.current);
+    const res = routeGraphEdges(liveGraph, viewMode, prevRoutesRef.current, componentScale);
     const nextMap = new Map<string, number>();
     for (const r of res.routedEdges) nextMap.set(r.edge.id, r.effectiveCurve);
     prevRoutesRef.current = nextMap;
     return res;
-  }, [liveGraph, viewMode]);
+  }, [liveGraph, viewMode, componentScale]);
 
   const animateViewTo = useCallback((target: { panX: number; panY: number; zoom: number }, instant = false) => {
     if (cameraRafRef.current !== null) {
@@ -471,7 +488,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       return;
     }
 
-    if (editable && mode === 'add-node' && e.button === 0 && e.target === svgRef.current) {
+    if (editable && (mode === 'add-node' || mode === 'add-sum') && e.button === 0 && e.target === svgRef.current) {
       const pt = toWorld(e.clientX, e.clientY);
       onAddAtCanvas(Math.round(pt.x), Math.round(pt.y));
     }
@@ -522,6 +539,10 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     }
 
     onSelectNode(node.id);
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
     const pt = toWorld(e.clientX, e.clientY);
     dragRef.current = {
       type: 'node',
@@ -689,13 +710,30 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     }
 
     if (drag.type === 'node' && drag.moved) {
+      const snapped = liveNodesRef.current.map((n) =>
+        n.id === drag.nodeId ? { ...n, x: drag.curWX, y: drag.curWY } : n
+      );
+      liveNodesRef.current = snapped;
+      setLiveNodes(snapped);
+      onCommitNodesMoveRef.current(snapped);
+
       if (physicsEnabled) {
         wakePhysicsRef.current();
-        window.setTimeout(() => {
-          onCommitNodesMoveRef.current(liveNodesRef.current);
-        }, 460);
-      } else {
-        onCommitNodesMove(liveNodesRef.current);
+        if (commitTimerRef.current !== null) {
+          window.clearTimeout(commitTimerRef.current);
+        }
+        const committedSnapshot = snapped;
+        commitTimerRef.current = window.setTimeout(() => {
+          commitTimerRef.current = null;
+          const settled = liveNodesRef.current;
+          const movedAfterSettle = settled.some((n) => {
+            const orig = committedSnapshot.find((c) => c.id === n.id);
+            return orig ? Math.hypot(n.x - orig.x, n.y - orig.y) > 1 : false;
+          });
+          if (movedAfterSettle) {
+            onCommitNodesMoveRef.current(settled);
+          }
+        }, 380);
       }
     } else if (drag.type === 'curve' && drag.moved) {
       const edge = graph.edges.find((ed) => ed.id === drag.edgeId);
@@ -743,6 +781,9 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     }
 
     if (masonHighlight) {
+      if (masonHighlight.pathEdgeIds?.has(edgeId)) {
+        return { cls: 'hl-path', animated: true, dimmed: false };
+      }
       if (masonHighlight.loopHighlights) {
         for (const lh of masonHighlight.loopHighlights) {
           if (lh.edgeIds.has(edgeId)) {
@@ -750,8 +791,8 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
           }
         }
       }
-      if (masonHighlight.pathEdgeIds?.has(edgeId)) {
-        return { cls: 'hl-path', animated: true, dimmed: false };
+      if (masonHighlight.excludedLoopEdgeIds?.has(edgeId)) {
+        return { cls: 'hl-excluded', animated: false, dimmed: false };
       }
       if (masonHighlight.dimOthers) {
         return { cls: '', animated: false, dimmed: true };
@@ -779,6 +820,9 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
         hit = masonHighlight.loopHighlights.some((lh) => lh.nodeIds.has(nodeId));
       }
       if (hit) return { cls: 'hl-path', dimmed: false };
+      if (masonHighlight.excludedLoopNodeIds?.has(nodeId)) {
+        return { cls: 'hl-excluded', dimmed: false };
+      }
       if (masonHighlight.dimOthers) return { cls: '', dimmed: true };
     }
 
@@ -803,11 +847,14 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   const inlineRouted = inlineEdit ? routedEdges.find((r) => r.edge.id === inlineEdit.edgeId) : null;
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
 
+  const overlayScale = Math.max(0.45, Math.min(2.6, view.zoom * componentScale));
+
   return (
     <div
       id="sfg-canvas"
       ref={containerRef}
-      className={`sfg-viewport ${editable && mode === 'add-node' ? 'mode-add-node' : ''} ${isPanning ? 'mode-panning' : ''}`}
+      style={{ '--overlay-scale': overlayScale.toFixed(3) } as React.CSSProperties}
+      className={`sfg-viewport ${editable && mode === 'add-node' ? 'mode-add-node' : ''} ${editable && mode === 'add-sum' ? 'mode-add-sum' : ''} ${isPanning ? 'mode-panning' : ''}`}
     >
       {/* Top Canvas HUD */}
       <div className="canvas-hud-top">
@@ -882,6 +929,23 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
             )}
             <strong className="hud-step-title">{reductionBanner.title}</strong>
           </div>
+        ) : masonHighlight?.legend ? (
+          <div className="canvas-hud-banner mason-legend-banner">
+            <strong>
+              {masonHighlight.legend.title
+                .replace(/\\Delta_\{?(\d+)\}?/g, 'Δ$1')
+                .replace(/P_\{?(\d+)\}?/g, 'P$1')
+                .replace(/L_\{?(\d+)\}?/g, 'L$1')}
+            </strong>
+            <div className="mason-legend-items">
+              {masonHighlight.legend.items.map((item) => (
+                <span key={item.label} className="mason-legend-item">
+                  <span className={`legend-swatch tone-${item.tone}`} aria-hidden="true" />
+                  <span>{item.label.replace(/\\Delta_\{?(\d+)\}?/g, 'Δ$1').replace(/P_\{?(\d+)\}?/g, 'P$1').replace(/L_\{?(\d+)\}?/g, 'L$1')}</span>
+                </span>
+              ))}
+            </div>
+          </div>
         ) : normalizedNote ? (
           <div className="canvas-hud-banner">
             <span className="badge badge-warn">Normalized Source</span>
@@ -930,7 +994,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
           {/* Routed Edges */}
           {routedEdges.map((r) => {
-            const { edge, geom, arrowPoint, arrowAngleDeg, signAtTarget, signPos } = r;
+            const { edge, geom, arrowPoint, arrowAngleDeg } = r;
             const isSel = editable && selectedEdgeId === edge.id;
             const hl = getEdgeHighlightClass(edge.id);
             const pathCls = [
@@ -963,18 +1027,9 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                 <path d={geom.pathD} className={pathCls} />
                 <polygon
                   points="-7,-4.5 7,0 -7,4.5"
-                  transform={`translate(${arrowPoint.x.toFixed(2)}, ${arrowPoint.y.toFixed(2)}) rotate(${arrowAngleDeg.toFixed(2)})`}
+                  transform={`translate(${arrowPoint.x.toFixed(2)}, ${arrowPoint.y.toFixed(2)}) rotate(${arrowAngleDeg.toFixed(2)}) scale(${componentScale.toFixed(3)})`}
                   className={arrowCls}
                 />
-                {viewMode === 'block' && signAtTarget && signPos && !hl.dimmed && (
-                  <text
-                    x={signPos.x}
-                    y={signPos.y}
-                    className={`sfg-sign-badge ${signAtTarget === '-' ? 'is-neg' : ''}`}
-                  >
-                    {signAtTarget === '-' ? '−' : '+'}
-                  </text>
-                )}
               </g>
             );
           })}
@@ -1026,7 +1081,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
               return (
                 <g
                   key={node.id}
-                  transform={`translate(${node.x}, ${node.y})`}
+                  transform={`translate(${node.x}, ${node.y}) scale(${componentScale.toFixed(3)})`}
                   className="sfg-node-group"
                   onPointerDown={(e) => handleNodePointerDown(e, node)}
                 >
@@ -1124,7 +1179,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
             return (
               <g
                 key={node.id}
-                transform={`translate(${node.x}, ${node.y})`}
+                transform={`translate(${node.x}, ${node.y}) scale(${componentScale.toFixed(3)})`}
                 className="sfg-node-group"
                 onPointerDown={(e) => handleNodePointerDown(e, node)}
               >
@@ -1210,10 +1265,38 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                 }
               }}
             >
-              <MathExpr latex={displayLatex} />
+              <MathExpr latex={hasFraction ? `\\displaystyle ${displayLatex}` : displayLatex} />
             </button>
           );
         })}
+
+        {/* Interactive + / - Polarity Buttons on Summing Junction Inputs (Block Mode) */}
+        {viewMode === 'block' &&
+          routedEdges.map((r) => {
+            if (!r.signAtTarget || !r.signPos) return null;
+            const hl = getEdgeHighlightClass(r.edge.id);
+            if (hl.dimmed) return null;
+            const sx = view.panX + r.signPos.x * view.zoom;
+            const sy = view.panY + r.signPos.y * view.zoom;
+            const isNeg = r.signAtTarget === '-';
+            return (
+              <button
+                key={`sign_${r.edge.id}`}
+                type="button"
+                className={`sfg-sign-btn ${isNeg ? 'is-neg' : ''} ${editable ? 'is-editable' : ''}`}
+                style={{ left: `${sx}px`, top: `${sy}px` }}
+                aria-label={`Polarity ${isNeg ? 'minus' : 'plus'} for ${r.edge.gain}. Click to flip sign.`}
+                title={editable ? 'Click to toggle + / − polarity' : `Polarity: ${r.signAtTarget}`}
+                disabled={!editable}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (editable) onFlipEdgeSign(r.edge.id);
+                }}
+              >
+                {isNeg ? '−' : '+'}
+              </button>
+            );
+          })}
 
         {/* Inline Gain Editor */}
         {inlineEdit && inlineRouted && (

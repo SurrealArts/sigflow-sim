@@ -123,9 +123,9 @@ export function ReferenceDialog({ open, onClose }: ReferenceDialogProps) {
             negative feedback.
           </p>
           <p className="step-desc" style={{ margin: 0 }}>
-            <strong>Shortcuts:</strong> <code>V</code> Select · <code>N</code> Add Node ·{' '}
-            <code>B</code> Add Branch · <code>X</code> Delete · <code>F</code> Fit View ·{' '}
-            <code>Ctrl+Z</code> Undo · <code>Ctrl+Y</code> Redo
+            <strong>Shortcuts:</strong> <code>V</code> Select · <code>N</code> Add Block/Node ·{' '}
+            <code>S</code> Add Sum ⊕ · <code>B</code> Connect · <code>X</code> Delete ·{' '}
+            <code>F</code> Fit View · <code>Ctrl+Z</code> Undo · <code>Ctrl+Y</code> Redo
           </p>
         </div>
       </div>

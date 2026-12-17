@@ -2,13 +2,16 @@ import {
   Activity,
   BookOpen,
   Box,
+  CirclePlus,
   Download,
   FilePlus2,
   GitBranchPlus,
   LayoutGrid,
   Maximize2,
+  Minus,
   Moon,
   MousePointer2,
+  Plus,
   PlusCircle,
   Redo2,
   Share2,
@@ -21,11 +24,13 @@ import {
 import { useEffect, useRef } from 'react';
 import type { DiagramViewMode, PresetDefinition } from '../types/graph';
 
-export type ToolMode = 'select' | 'add-node' | 'add-edge' | 'delete';
+export type ToolMode = 'select' | 'add-node' | 'add-sum' | 'add-edge' | 'delete';
 
 interface ToolbarProps {
   viewMode: DiagramViewMode;
   onViewModeChange: (viewMode: DiagramViewMode) => void;
+  componentScale: number;
+  onComponentScaleChange: (scale: number) => void;
   physicsEnabled: boolean;
   onTogglePhysics: () => void;
   mode: ToolMode;
@@ -40,9 +45,8 @@ interface ToolbarProps {
   onRedo: () => void;
   onFitView: () => void;
   onAutoLayout: () => void;
-  onImportJson: () => void;
-  onExportJson: () => void;
-  onExportSvg: () => void;
+  onOpenImport: () => void;
+  onOpenExportAs: () => void;
   onOpenReference: () => void;
   isDarkResolved: boolean;
   onToggleTheme: () => void;
@@ -52,6 +56,8 @@ interface ToolbarProps {
 export function Toolbar({
   viewMode,
   onViewModeChange,
+  componentScale,
+  onComponentScaleChange,
   physicsEnabled,
   onTogglePhysics,
   mode,
@@ -66,9 +72,8 @@ export function Toolbar({
   onRedo,
   onFitView,
   onAutoLayout,
-  onImportJson,
-  onExportJson,
-  onExportSvg,
+  onOpenImport,
+  onOpenExportAs,
   onOpenReference,
   isDarkResolved,
   onToggleTheme,
@@ -224,6 +229,19 @@ export function Toolbar({
               )}
               <span>{viewMode === 'block' ? 'Block' : 'Node'}</span>
             </button>
+            {viewMode === 'block' && (
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={mode === 'add-sum'}
+                aria-label="Add summing junction circle-cross (S)"
+                title="Add Summing Junction ⊕ (S)"
+                onClick={() => onModeChange('add-sum')}
+              >
+                <CirclePlus size={15} aria-hidden="true" />
+                <span>Sum ⊕</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn"
@@ -303,6 +321,39 @@ export function Toolbar({
             >
               <Maximize2 size={15} aria-hidden="true" />
             </button>
+            <div className="scale-pill" role="group" aria-label="Component absolute scale">
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Decrease component scale"
+                title="Shrink components (stretched layout)"
+                onClick={() =>
+                  onComponentScaleChange(Math.max(0.7, Number((componentScale - 0.1).toFixed(2))))
+                }
+              >
+                <Minus size={11} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Reset component scale to 100%"
+                title="Absolute Component Scale (Click to reset 100%)"
+                onClick={() => onComponentScaleChange(1)}
+              >
+                <span className="scale-readout">{Math.round(componentScale * 100)}%</span>
+              </button>
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Increase component scale"
+                title="Enlarge components (compact layout)"
+                onClick={() =>
+                  onComponentScaleChange(Math.min(1.5, Number((componentScale + 0.1).toFixed(2))))
+                }
+              >
+                <Plus size={11} aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
           <span role="separator" aria-orientation="vertical" className="toolbar-sep" />
@@ -310,30 +361,23 @@ export function Toolbar({
           <div role="group" aria-label="Import, export, and help" className="toolbar-group">
             <button
               type="button"
-              className="btn btn-icon"
-              aria-label="Import JSON"
-              title="Import JSON"
-              onClick={onImportJson}
+              className="btn"
+              aria-label="Import JSON or text diagram"
+              title="Import Paste / File"
+              onClick={onOpenImport}
             >
               <Upload size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="Export JSON"
-              title="Export JSON"
-              onClick={onExportJson}
-            >
-              <Download size={15} aria-hidden="true" />
+              <span>Import</span>
             </button>
             <button
               type="button"
               className="btn"
-              aria-label="Export SVG"
-              title="Export SVG Diagram"
-              onClick={onExportSvg}
+              aria-label="Export As Text, JSON, SVG, or PNG"
+              title="Export As… (Text / JSON / SVG / PNG)"
+              onClick={onOpenExportAs}
             >
-              <span>SVG</span>
+              <Download size={15} aria-hidden="true" />
+              <span>Export As…</span>
             </button>
             <button
               type="button"

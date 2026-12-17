@@ -64,7 +64,7 @@ function makeEdgeId(state: InternalState): string {
 
 function formatAlignedFormula(items: string[]): string {
   if (items.length <= 1) return items[0] ?? '';
-  return `\\begin{aligned}${items.join(' \\\\ ')}\\end{aligned}`;
+  return `\\begin{aligned}${items.join(' \\\\[8pt] ')}\\end{aligned}`;
 }
 
 function pushStep(

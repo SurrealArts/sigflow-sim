@@ -1,5 +1,6 @@
 export type NodeRole = 'input' | 'output' | 'internal';
 export type DiagramViewMode = 'block' | 'sfg';
+export type NodeVisualKind = 'auto' | 'summing' | 'takeoff';
 
 export interface SFGNode {
   id: string;
@@ -10,6 +11,8 @@ export interface SFGNode {
   synthetic?: boolean;
   /** When true, node stays aligned to the horizontal linear spine in physics & auto-layout. */
   linear?: boolean;
+  /** Optional explicit visual symbol in Block Diagram mode ('auto' infers from topology). */
+  nodeKind?: NodeVisualKind;
 }
 
 export interface SFGEdge {

@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  CirclePlus,
   FilePlus2,
   Lock,
   Merge,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { validateGainExpr } from '../engine/cas';
-import type { DiagramViewMode, NodeRole, SFGEdge, SFGGraph, SFGNode } from '../types/graph';
+import type { DiagramViewMode, NodeRole, NodeVisualKind, SFGEdge, SFGGraph, SFGNode } from '../types/graph';
 import { MathExpr, gainToLatex } from './MathExpr';
 
 interface InspectorPanelProps {
@@ -20,7 +21,10 @@ interface InspectorPanelProps {
   viewMode: DiagramViewMode;
   selectedNode: SFGNode | null;
   selectedEdge: SFGEdge | null;
-  onUpdateNode: (nodeId: string, patch: Partial<Pick<SFGNode, 'label' | 'role' | 'linear'>>) => void;
+  onUpdateNode: (
+    nodeId: string,
+    patch: Partial<Pick<SFGNode, 'label' | 'role' | 'linear' | 'nodeKind'>>
+  ) => void;
   onDeleteNode: (nodeId: string) => void;
   onExpandNodeToBlock: (nodeId: string) => void;
   onSwapInputOutput: () => void;
@@ -37,6 +41,7 @@ interface InspectorPanelProps {
   onDeleteEdge: (edgeId: string) => void;
   onQuickSpawnBlock: () => void;
   onQuickSpawnNode: () => void;
+  onQuickSpawnSum: () => void;
   onNewBlank: () => void;
 }
 
@@ -64,6 +69,7 @@ export function InspectorPanel({
   onDeleteEdge,
   onQuickSpawnBlock,
   onQuickSpawnNode,
+  onQuickSpawnSum,
   onNewBlank
 }: InspectorPanelProps) {
   const [gainDraft, setGainDraft] = useState(selectedEdge?.gain ?? '');
@@ -119,6 +125,60 @@ export function InspectorPanel({
               ))}
             </div>
           </div>
+
+          {viewMode === 'block' && selectedNode.role === 'internal' && (
+            <div className="field-group">
+              <span className="field-label">Block Diagram Symbol</span>
+              <div className="role-segment" role="group" aria-label="Block visual symbol">
+                {(
+                  [
+                    ['auto', 'Auto'],
+                    ['summing', 'Sum ⊕'],
+                    ['takeoff', 'Takeoff •']
+                  ] as Array<[NodeVisualKind, string]>
+                ).map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className="btn"
+                    aria-pressed={(selectedNode.nodeKind ?? 'auto') === kind}
+                    onClick={() => onUpdateNode(selectedNode.id, { nodeKind: kind })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {viewMode === 'block' && inDeg > 0 && (
+            <div className="field-group">
+              <span className="field-label">Incoming Signal Polarities (+ / −)</span>
+              <div className="polarity-list">
+                {graph.edges
+                  .filter((e) => e.target === selectedNode.id)
+                  .map((inc) => {
+                    const srcLabel = graph.nodes.find((n) => n.id === inc.source)?.label ?? '?';
+                    const isNeg = inc.gain.trim().startsWith('-');
+                    return (
+                      <div key={inc.id} className="polarity-row">
+                        <span>
+                          <strong>{srcLabel}</strong> → {selectedNode.label} ({inc.gain})
+                        </span>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-pressed={isNeg}
+                          onClick={() => onFlipEdgeSign(inc.id)}
+                        >
+                          {isNeg ? '− Negative' : '+ Positive'}
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
 
           <div className="field-group">
             <span className="field-label">Linearity &amp; Physics Alignment</span>
@@ -428,6 +488,10 @@ export function InspectorPanel({
             <button type="button" className="btn" onClick={onQuickSpawnBlock}>
               <SquarePlus size={14} aria-hidden="true" />
               <span>Spawn Block [G]</span>
+            </button>
+            <button type="button" className="btn" onClick={onQuickSpawnSum}>
+              <CirclePlus size={14} aria-hidden="true" />
+              <span>Add Sum ⊕</span>
             </button>
             <button type="button" className="btn" onClick={onQuickSpawnNode}>
               <PlusCircle size={14} aria-hidden="true" />

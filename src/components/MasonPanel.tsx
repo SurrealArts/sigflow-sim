@@ -1,6 +1,7 @@
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Maximize2 } from 'lucide-react';
 import { useState } from 'react';
 import type { MasonResult } from '../types/graph';
+import { EquationDialog } from './EquationDialog';
 import { MathExpr } from './MathExpr';
 import type { MasonHighlight } from './SFGCanvas';
 
@@ -31,6 +32,10 @@ export function buildMasonHighlight(result: MasonResult, sel: MasonFocusSelectio
     return {
       pathEdgeIds: new Set(path.edgeIds),
       pathNodeIds: new Set(path.nodeIds),
+      legend: {
+        title: `Forward Path ${path.label}`,
+        items: [{ label: `${path.label} active`, tone: 'path' }]
+      },
       dimOthers: true
     };
   }
@@ -47,6 +52,10 @@ export function buildMasonHighlight(result: MasonResult, sel: MasonFocusSelectio
           colorIndex: idx
         }
       ],
+      legend: {
+        title: `Feedback Loop ${loop.label}`,
+        items: [{ label: `${loop.label} loop`, tone: 'loop' }]
+      },
       dimOthers: true
     };
   }
@@ -61,26 +70,60 @@ export function buildMasonHighlight(result: MasonResult, sel: MasonFocusSelectio
           : null;
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
-    return { loopHighlights, dimOthers: true };
+    return {
+      loopHighlights,
+      legend: {
+        title: `Non-Touching Set (${sel.loopIds.join(', ')})`,
+        items: [{ label: 'Mutually disjoint loops', tone: 'surviving' }]
+      },
+      dimOthers: true
+    };
   }
 
   if (sel.kind === 'cofactor') {
     const path = result.forwardPaths.find((p) => p.id === sel.pathId);
     const cof = result.cofactors.find((c) => c.pathId === sel.pathId);
     if (!path || !cof) return undefined;
+
+    const survivingSet = new Set(cof.nonTouchingLoopIds);
     const loopHighlights = cof.nonTouchingLoopIds
-      .map((lid) => {
+      .map((lid, sIdx) => {
         const idx = result.loops.findIndex((l) => l.id === lid);
         const loop = result.loops[idx];
+        // Use green (2), amber (0), violet (1) — never red (3), which is reserved for excluded loops
+        const safeColors = [2, 0, 1];
         return loop
-          ? { edgeIds: new Set(loop.edgeIds), nodeIds: new Set(loop.nodeIds), colorIndex: idx }
+          ? {
+              edgeIds: new Set(loop.edgeIds),
+              nodeIds: new Set(loop.nodeIds),
+              colorIndex: safeColors[sIdx % safeColors.length]
+            }
           : null;
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const excludedLoops = result.loops.filter((l) => !survivingSet.has(l.id));
+    const excludedLoopEdgeIds = new Set<string>();
+    const excludedLoopNodeIds = new Set<string>();
+    for (const l of excludedLoops) {
+      for (const eid of l.edgeIds) excludedLoopEdgeIds.add(eid);
+      for (const nid of l.nodeIds) excludedLoopNodeIds.add(nid);
+    }
+
     return {
       pathEdgeIds: new Set(path.edgeIds),
       pathNodeIds: new Set(path.nodeIds),
       loopHighlights,
+      excludedLoopEdgeIds,
+      excludedLoopNodeIds,
+      legend: {
+        title: `Cofactor ${cof.pathLabel} (${path.label})`,
+        items: [
+          { label: `Path ${path.label}`, tone: 'path' },
+          { label: `Surviving (${cof.nonTouchingLoopIds.length})`, tone: 'surviving' },
+          { label: `Touching / Excluded (${excludedLoops.length})`, tone: 'excluded' }
+        ]
+      },
       dimOthers: true
     };
   }
@@ -96,7 +139,11 @@ export function MasonPanel({
   onCopyLatex
 }: MasonPanelProps) {
   const [stage, setStage] = useState<StageFilter>('all');
-  const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [mathScale, setMathScale] = useState(1.05);
+  const [zoomEq, setZoomEq] = useState<{ title: string; subtitle?: string; latex: string } | null>(
+    null
+  );
 
   if (!result.ok) {
     return (
@@ -113,28 +160,101 @@ export function MasonPanel({
 
   const showSection = (s: StageFilter) => stage === 'all' || stage === s;
 
-  const handleCopy = () => {
-    if (!result.finalLatex) return;
-    onCopyLatex(`T = ${result.finalLatex}`);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+  const copyWithBadge = (id: string, latex: string) => {
+    onCopyLatex(latex);
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
   };
 
+  const prettyCaption = (s: string) =>
+    s
+      .replace(/\\Delta_\{?(\d+)\}?/g, 'Δ$1')
+      .replace(/P_\{?(\d+)\}?/g, 'P$1')
+      .replace(/L_\{?(\d+)\}?/g, 'L$1');
+
+  const renderMathBox = (
+    id: string,
+    caption: string,
+    latex: string,
+    dialogTitle: string,
+    displayMode = true
+  ) => (
+    <div className="math-box">
+      <div className="math-box-bar">
+        <span className="math-box-caption">{prettyCaption(caption)}</span>
+        <div className="math-box-actions">
+          <button
+            type="button"
+            className="math-code-btn"
+            aria-label={`Expand ${prettyCaption(dialogTitle)}`}
+            title="Expand & zoom equation"
+            onClick={(e) => {
+              e.stopPropagation();
+              setZoomEq({ title: prettyCaption(dialogTitle), subtitle: prettyCaption(caption), latex });
+            }}
+          >
+            <Maximize2 size={11} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="math-code-btn"
+            aria-label={`Copy ${prettyCaption(dialogTitle)} LaTeX`}
+            title="Copy LaTeX"
+            onClick={(e) => {
+              e.stopPropagation();
+              copyWithBadge(id, latex);
+            }}
+          >
+            {copiedId === id ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+            <span>{copiedId === id ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+      </div>
+      <div className="math-box-scroll">
+        <MathExpr latex={latex} displayMode={displayMode} />
+      </div>
+    </div>
+  );
+
   return (
-    <div className="panel-stack">
+    <div className="panel-stack" style={{ '--math-scale': String(mathScale) } as React.CSSProperties}>
       <div className="card card-accent">
         <div className="card-header">
           <h2 className="card-title">Mason&apos;s Gain Formula</h2>
-          {isEquivalentToReduction && (
-            <span className="badge badge-verified" title="Symbolically verified equal to Block Diagram Reduction">
-              <Check size={12} aria-hidden="true" />
-              Verified ≡ Reduction
-            </span>
-          )}
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            {isEquivalentToReduction && (
+              <span className="badge badge-verified" title="Symbolically verified equal to Block Diagram Reduction">
+                <Check size={12} aria-hidden="true" />
+                Verified ≡ Reduction
+              </span>
+            )}
+            <div className="math-zoom-bar" role="group" aria-label="Formula zoom">
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Decrease formula font size"
+                onClick={() => setMathScale((s) => Math.max(0.85, Number((s - 0.1).toFixed(2))))}
+              >
+                A−
+              </button>
+              <span className="math-zoom-readout">{Math.round(mathScale * 100)}%</span>
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Increase formula font size"
+                onClick={() => setMathScale((s) => Math.min(1.6, Number((s + 0.1).toFixed(2))))}
+              >
+                A+
+              </button>
+            </div>
+          </div>
         </div>
-        <div className="math-box">
-          <MathExpr latex="T = \frac{1}{\Delta}\sum_{k=1}^{N} P_k \Delta_k" displayMode />
-        </div>
+        {renderMathBox(
+          'mason-rule',
+          'General Formula',
+          'T = \\frac{1}{\\Delta}\\sum_{k=1}^{N} P_k \\Delta_k',
+          "Mason's Gain Formula"
+        )}
         <div className="mason-stage-tabs" style={{ marginTop: 10 }} role="group" aria-label="Mason formula stages">
           {(
             [
@@ -177,21 +297,27 @@ export function MasonPanel({
             <div className="panel-stack" style={{ gap: 8 }}>
               {result.forwardPaths.map((p) => {
                 const active = selection.kind === 'path' && selection.pathId === p.id;
+                const latex = `${p.label} = ${p.gainLatex}`;
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`mason-item ${active ? 'active' : ''}`}
                     onClick={() => onSelect(active ? { kind: 'all' } : { kind: 'path', pathId: p.id })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelect(active ? { kind: 'all' } : { kind: 'path', pathId: p.id });
+                      }
+                    }}
                   >
                     <div className="mason-item-top">
-                      <strong>
-                        <MathExpr latex={`${p.label} = ${p.gainLatex}`} />
-                      </strong>
+                      <span className="node-chain">{p.nodeIds.map(nodeLabel).join(' → ')}</span>
                       <span className="badge badge-axiom">Path</span>
                     </div>
-                    <span className="node-chain">{p.nodeIds.map(nodeLabel).join(' → ')}</span>
-                  </button>
+                    {renderMathBox(`path_${p.id}`, `${p.label} Transmittance`, latex, `Path ${p.label}`)}
+                  </div>
                 );
               })}
             </div>
@@ -212,21 +338,27 @@ export function MasonPanel({
               {result.loops.map((l, idx) => {
                 const active = selection.kind === 'loop' && selection.loopId === l.id;
                 const chain = [...l.nodeIds, l.nodeIds[0]].map(nodeLabel).join(' → ');
+                const latex = `${l.label} = ${l.gainLatex}`;
                 return (
-                  <button
+                  <div
                     key={l.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`mason-item ${active ? 'active' : ''}`}
                     onClick={() => onSelect(active ? { kind: 'all' } : { kind: 'loop', loopId: l.id })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelect(active ? { kind: 'all' } : { kind: 'loop', loopId: l.id });
+                      }
+                    }}
                   >
                     <div className="mason-item-top">
-                      <strong>
-                        <MathExpr latex={`${l.label} = ${l.gainLatex}`} />
-                      </strong>
+                      <span className="node-chain">{chain}</span>
                       <span className={`badge badge-loop-${idx % 4}`}>Loop {idx + 1}</span>
                     </div>
-                    <span className="node-chain">{chain}</span>
-                  </button>
+                    {renderMathBox(`loop_${l.id}`, `${l.label} Loop Gain`, latex, `Loop ${l.label}`)}
+                  </div>
                 );
               })}
             </div>
@@ -255,20 +387,38 @@ export function MasonPanel({
                     const active =
                       selection.kind === 'group' &&
                       selection.loopIds.join(',') === g.loopIds.join(',');
+                    const latex = `${g.productLatex} = ${
+                      result.loops.length > 0
+                        ? g.loopIds.map((id) => result.loops.find((l) => l.id === id)?.gainLatex).join(' \\cdot ')
+                        : ''
+                    }`;
                     return (
-                      <button
+                      <div
                         key={g.loopIds.join('-')}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         className={`mason-item ${active ? 'active' : ''}`}
                         onClick={() =>
                           onSelect(active ? { kind: 'all' } : { kind: 'group', loopIds: g.loopIds })
                         }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelect(active ? { kind: 'all' } : { kind: 'group', loopIds: g.loopIds });
+                          }
+                        }}
                       >
                         <div className="mason-item-top">
-                          <MathExpr latex={`${g.productLatex} = ${result.loops.length > 0 ? g.loopIds.map((id) => result.loops.find((l) => l.id === id)?.gainLatex).join(' \\cdot ') : ''}`} />
+                          <span className="node-chain">Non-touching set</span>
                           <span className="badge badge-axiom">Order {g.order}</span>
                         </div>
-                      </button>
+                        {renderMathBox(
+                          `group_${g.loopIds.join('_')}`,
+                          `Order-${g.order} Product`,
+                          latex,
+                          `Non-Touching Group (${g.loopIds.join(' · ')})`
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -284,12 +434,19 @@ export function MasonPanel({
           <div className="card-header">
             <h3 className="card-title">4. Graph Determinant Δ</h3>
           </div>
-          <div className="math-box" style={{ marginBottom: 6 }}>
-            <MathExpr latex={`\\Delta = ${result.determinantSymbolicLatex}`} displayMode />
-          </div>
-          <div className="math-box">
-            <MathExpr latex={`\\Delta = ${result.determinantLatex}`} displayMode />
-          </div>
+          {renderMathBox(
+            'delta-sym',
+            'Symbolic Expansion',
+            `\\Delta = ${result.determinantSymbolicLatex}`,
+            'Graph Determinant Δ (Symbolic)'
+          )}
+          <div style={{ height: 6 }} />
+          {renderMathBox(
+            'delta-exp',
+            'Substituted Expression',
+            `\\Delta = ${result.determinantLatex}`,
+            'Graph Determinant Δ (Expanded)'
+          )}
         </div>
       )}
 
@@ -302,25 +459,70 @@ export function MasonPanel({
           <div className="panel-stack" style={{ gap: 8 }}>
             {result.cofactors.map((c, idx) => {
               const active = selection.kind === 'cofactor' && selection.pathId === c.pathId;
+              const survivingSet = new Set(c.nonTouchingLoopIds);
+              const excludedLoops = result.loops.filter((l) => !survivingSet.has(l.id));
+              const latex = `${c.pathLabel} = ${c.symbolicLatex} = ${c.expandedLatex}`;
+
               return (
-                <button
+                <div
                   key={c.pathId}
-                  type="button"
-                  className={`mason-item ${active ? 'active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  className={`mason-item mason-cofactor-card ${active ? 'active' : ''}`}
                   onClick={() =>
                     onSelect(active ? { kind: 'all' } : { kind: 'cofactor', pathId: c.pathId })
                   }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelect(active ? { kind: 'all' } : { kind: 'cofactor', pathId: c.pathId });
+                    }
+                  }}
                 >
                   <div className="mason-item-top">
-                    <MathExpr latex={`${c.pathLabel} = ${c.symbolicLatex} = ${c.expandedLatex}`} />
+                    <strong>
+                      Cofactor for P{idx + 1} (Tap to highlight on canvas)
+                    </strong>
                     <span className="badge badge-axiom">For P{idx + 1}</span>
                   </div>
-                  <span className="node-chain">
-                    {c.nonTouchingLoopIds.length === 0
-                      ? `All loops touch P${idx + 1}`
-                      : `Non-touching loops: ${c.nonTouchingLoopIds.join(', ')}`}
-                  </span>
-                </button>
+
+                  {renderMathBox(
+                    `cof_${c.pathId}`,
+                    `${c.pathLabel} Formula`,
+                    latex,
+                    `Path Cofactor ${c.pathLabel}`
+                  )}
+
+                  <div className="mason-chip-groups">
+                    <div className="mason-chip-row">
+                      <span className="mason-chip-label">Surviving:</span>
+                      {c.nonTouchingLoopIds.length === 0 ? (
+                        <span className="node-chain">
+                          None (all loops touch P{idx + 1}, so <MathExpr latex={`\\Delta_${idx + 1} = 1`} />)
+                        </span>
+                      ) : (
+                        c.nonTouchingLoopIds.map((lid) => {
+                          const lp = result.loops.find((l) => l.id === lid);
+                          return (
+                            <span key={lid} className="mason-chip mason-chip-surviving">
+                              ✓ <MathExpr latex={lp?.label ?? lid} />
+                            </span>
+                          );
+                        })
+                      )}
+                    </div>
+                    {excludedLoops.length > 0 && (
+                      <div className="mason-chip-row">
+                        <span className="mason-chip-label">Excluded (touching P{idx + 1}):</span>
+                        {excludedLoops.map((lp) => (
+                          <span key={lp.id} className="mason-chip mason-chip-excluded">
+                            ✕ <MathExpr latex={lp.label} />
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -332,32 +534,34 @@ export function MasonPanel({
         <div className="card card-accent">
           <div className="card-header">
             <h3 className="card-title">6. Assembled &amp; Simplified Transfer Function</h3>
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="Copy transfer function LaTeX"
-              title="Copy LaTeX"
-              onClick={handleCopy}
-            >
-              {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            </button>
           </div>
           {result.unsimplifiedLatex && result.unsimplifiedLatex !== result.finalLatex && (
-            <div className="math-box" style={{ marginBottom: 8 }}>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>
-                Substituted Formula
-              </div>
-              <MathExpr latex={`T = ${result.unsimplifiedLatex}`} displayMode />
+            <div style={{ marginBottom: 8 }}>
+              {renderMathBox(
+                'mason-sub',
+                'Substituted Formula',
+                `T = ${result.unsimplifiedLatex}`,
+                'Substituted Transfer Function'
+              )}
             </div>
           )}
-          <div className="math-box">
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>
-              Canonical Simplified Form
-            </div>
-            <MathExpr latex={`T = ${result.finalLatex ?? '0'}`} displayMode />
-          </div>
+          {renderMathBox(
+            'mason-final',
+            'Canonical Simplified Form',
+            `T = ${result.finalLatex ?? '0'}`,
+            'Final Simplified Transfer Function'
+          )}
         </div>
       )}
+
+      <EquationDialog
+        open={zoomEq !== null}
+        title={zoomEq?.title ?? ''}
+        subtitle={zoomEq?.subtitle}
+        latex={zoomEq?.latex ?? ''}
+        onCopyLatex={onCopyLatex}
+        onClose={() => setZoomEq(null)}
+      />
     </div>
   );
 }

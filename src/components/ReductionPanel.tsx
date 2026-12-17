@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Maximize2,
   Pause,
   Play,
   SkipBack,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import type { AxiomKind, ReductionResult } from '../types/graph';
+import { EquationDialog } from './EquationDialog';
 import { MathExpr } from './MathExpr';
 
 interface ReductionPanelProps {
@@ -50,7 +52,11 @@ export function ReductionPanel({
   onPhaseChange,
   onCopyLatex
 }: ReductionPanelProps) {
-  const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [mathScale, setMathScale] = useState(1.05);
+  const [zoomEq, setZoomEq] = useState<{ title: string; subtitle?: string; latex: string } | null>(
+    null
+  );
 
   const total = result.steps.length;
   const clampedIdx = Math.max(0, Math.min(activeStepIndex, Math.max(0, total - 1)));
@@ -65,38 +71,79 @@ export function ReductionPanel({
     );
   }
 
-  const handleCopy = () => {
-    if (!result.finalLatex) return;
-    onCopyLatex(`T = ${result.finalLatex}`);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+  const copyWithBadge = (id: string, latex: string) => {
+    onCopyLatex(latex);
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
   };
 
+  const finalEq = `T = ${result.finalLatex ?? '0'}`;
+
   return (
-    <div className="panel-stack">
+    <div className="panel-stack" style={{ '--math-scale': String(mathScale) } as React.CSSProperties}>
       <div className="card card-accent">
         <div className="card-header">
           <h2 className="card-title">Reduced Transfer Function</h2>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
             {isEquivalentToMason && (
               <span className="badge badge-verified" title="Symbolically verified equal to Mason's Gain Formula">
                 <Check size={12} aria-hidden="true" />
                 Verified ≡ Mason
               </span>
             )}
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label="Copy transfer function LaTeX"
-              title="Copy LaTeX"
-              onClick={handleCopy}
-            >
-              {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            </button>
+            <div className="math-zoom-bar" role="group" aria-label="Formula zoom">
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Decrease formula font size"
+                onClick={() => setMathScale((s) => Math.max(0.85, Number((s - 0.1).toFixed(2))))}
+              >
+                A−
+              </button>
+              <span className="math-zoom-readout">{Math.round(mathScale * 100)}%</span>
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Increase formula font size"
+                onClick={() => setMathScale((s) => Math.min(1.6, Number((s + 0.1).toFixed(2))))}
+              >
+                A+
+              </button>
+            </div>
           </div>
         </div>
+
         <div className="math-box">
-          <MathExpr latex={`T = ${result.finalLatex ?? '0'}`} displayMode />
+          <div className="math-box-bar">
+            <span className="math-box-caption">Canonical Transfer Function</span>
+            <div className="math-box-actions">
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Zoom final transfer function"
+                title="Expand & zoom equation"
+                onClick={() =>
+                  setZoomEq({ title: 'Reduced Transfer Function', subtitle: 'Canonical simplified form', latex: finalEq })
+                }
+              >
+                <Maximize2 size={11} aria-hidden="true" />
+                <span>Zoom</span>
+              </button>
+              <button
+                type="button"
+                className="math-code-btn"
+                aria-label="Copy transfer function LaTeX"
+                title="Copy LaTeX"
+                onClick={() => copyWithBadge('final', finalEq)}
+              >
+                {copiedId === 'final' ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                <span>{copiedId === 'final' ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+          <div className="math-box-scroll">
+            <MathExpr latex={finalEq} displayMode />
+          </div>
         </div>
       </div>
 
@@ -191,20 +238,28 @@ export function ReductionPanel({
 
       {result.steps.map((step, idx) => {
         const isActive = idx === clampedIdx;
+        const stepTitle = `${idx === 0 ? 'Step 0' : `Step ${idx}`}: ${step.title}`;
+        const stepCopyId = `step_${step.stepIndex}`;
         return (
-          <button
+          <div
             key={step.stepIndex}
-            type="button"
+            role="button"
+            tabIndex={0}
             className={`step-card ${isActive ? 'active' : ''}`}
             onClick={() => {
               onStopPlay();
               onSelectStep(idx);
             }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onStopPlay();
+                onSelectStep(idx);
+              }
+            }}
           >
             <div className="step-card-head">
-              <span className="step-title">
-                {idx === 0 ? 'Step 0' : `Step ${idx}`}: {step.title}
-              </span>
+              <span className="step-title">{stepTitle}</span>
               <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
                 {isActive && idx > 0 && (
                   <span
@@ -217,15 +272,63 @@ export function ReductionPanel({
               </div>
             </div>
             <p className="step-desc">{step.description}</p>
-            <div className="math-box" style={{ marginBottom: 6 }}>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 2 }}>
-                Axiom / Rule: <MathExpr latex={step.theoremRule} />
+            <div className="math-box">
+              <div className="math-box-bar">
+                <span className="math-box-caption">
+                  Rule: <MathExpr latex={step.theoremRule} />
+                </span>
+                <div className="math-box-actions">
+                  <button
+                    type="button"
+                    className="math-code-btn"
+                    aria-label={`Zoom ${stepTitle} equation`}
+                    title="Expand & zoom equation"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setZoomEq({
+                        title: stepTitle,
+                        subtitle: step.description,
+                        latex: step.formulaLatex
+                      });
+                    }}
+                  >
+                    <Maximize2 size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="math-code-btn"
+                    aria-label={`Copy ${stepTitle} LaTeX`}
+                    title="Copy step LaTeX"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      copyWithBadge(stepCopyId, step.formulaLatex);
+                    }}
+                  >
+                    {copiedId === stepCopyId ? (
+                      <Check size={11} aria-hidden="true" />
+                    ) : (
+                      <Copy size={11} aria-hidden="true" />
+                    )}
+                    <span>{copiedId === stepCopyId ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
               </div>
-              <MathExpr latex={step.formulaLatex} />
+              <div className="math-box-scroll">
+                <MathExpr latex={step.formulaLatex} displayMode />
+              </div>
             </div>
-          </button>
+          </div>
         );
       })}
+
+      <EquationDialog
+        open={zoomEq !== null}
+        title={zoomEq?.title ?? ''}
+        subtitle={zoomEq?.subtitle}
+        latex={zoomEq?.latex ?? ''}
+        onCopyLatex={onCopyLatex}
+        onClose={() => setZoomEq(null)}
+      />
     </div>
   );
 }
