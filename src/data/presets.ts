@@ -146,5 +146,34 @@ export const PRESETS: PresetDefinition[] = [
         { id: 'e8', source: 'nY', target: 'n1', gain: '-H1' }
       ]
     }
+  },
+  {
+    id: 'parallel-velocity-feedback',
+    name: 'Parallel + Velocity Feedback (s-Domain)',
+    subtitle: 'T(s) = 400 / (s² + 16s + 400)',
+    description:
+      'Dual parallel gain blocks (10 || 10) feeding a 1/(s+12) and 20/s plant with inner velocity feedback (-0.2s) and outer unity negative feedback (-1).',
+    graph: {
+      nodes: [
+        { id: 'nR', label: 'R', x: 75, y: 260, role: 'input', linear: true },
+        { id: 'n1', label: 'X1', x: 185, y: 260, role: 'internal', linear: true, nodeKind: 'summing' },
+        { id: 'n2', label: 'X2', x: 285, y: 260, role: 'internal', linear: true, nodeKind: 'takeoff' },
+        { id: 'n3', label: 'X3', x: 465, y: 260, role: 'internal', linear: true, nodeKind: 'summing' },
+        { id: 'n4', label: 'X4', x: 625, y: 260, role: 'internal', linear: true },
+        { id: 'n5', label: 'X5', x: 780, y: 260, role: 'internal', linear: true, nodeKind: 'takeoff' },
+        { id: 'nC', label: 'C', x: 885, y: 260, role: 'output', linear: true }
+      ],
+      edges: [
+        { id: 'e1', source: 'nR', target: 'n1', gain: '1' },
+        { id: 'e2', source: 'n1', target: 'n2', gain: '1' },
+        { id: 'e3', source: 'n2', target: 'n3', gain: '10' },
+        { id: 'e4', source: 'n2', target: 'n3', gain: '10', curveOffset: 92, manualCurve: true },
+        { id: 'e5', source: 'n3', target: 'n4', gain: '1/(s+12)' },
+        { id: 'e6', source: 'n4', target: 'n5', gain: '20/s' },
+        { id: 'e7', source: 'n5', target: 'nC', gain: '1' },
+        { id: 'e8', source: 'n5', target: 'n3', gain: '-0.2s', curveOffset: 108, manualCurve: true },
+        { id: 'e9', source: 'n5', target: 'n1', gain: '-1', curveOffset: -115, manualCurve: true }
+      ]
+    }
   }
 ];

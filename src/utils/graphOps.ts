@@ -343,6 +343,65 @@ export function flipEdgeGainSign(rawGain: string): string {
   return `-${trimmed}`;
 }
 
+export function insertNodeOnEdge(
+  graph: SFGGraph,
+  edgeId: string,
+  x: number,
+  y: number,
+  nodeKind: 'summing' | 'takeoff'
+): { graph: SFGGraph; createdNodeId: string; label: string } | null {
+  const edge = graph.edges.find((e) => e.id === edgeId);
+  if (!edge) return null;
+
+  const src = graph.nodes.find((n) => n.id === edge.source);
+  const tgt = graph.nodes.find((n) => n.id === edge.target);
+  const nodeIds = new Set(graph.nodes.map((n) => n.id));
+  const edgeIds = new Set(graph.edges.map((e) => e.id));
+
+  const newId = makeId('n', nodeIds);
+  const label = nextNodeLabel(graph.nodes, 'X');
+  const linear = Boolean(
+    src && tgt && src.linear !== false && tgt.linear !== false && Math.abs(src.y - tgt.y) < 35
+  );
+  const nodeY = linear && src && tgt ? Math.round((src.y + tgt.y) / 2) : Math.round(y);
+  const nodeX =
+    src && tgt && Math.abs(tgt.x - src.x) > 80
+      ? Math.max(Math.min(src.x, tgt.x) + 36, Math.min(Math.max(src.x, tgt.x) - 36, Math.round(x)))
+      : Math.round(x);
+
+  const newNode: SFGNode = {
+    id: newId,
+    label,
+    x: nodeX,
+    y: nodeY,
+    role: 'internal',
+    linear,
+    nodeKind
+  };
+
+  const eAId = makeId('e', edgeIds);
+  edgeIds.add(eAId);
+  const eBId = makeId('e', edgeIds);
+
+  const eA: SFGEdge =
+    nodeKind === 'summing'
+      ? { id: eAId, source: edge.source, target: newId, gain: '1' }
+      : { id: eAId, source: edge.source, target: newId, gain: edge.gain };
+  const eB: SFGEdge =
+    nodeKind === 'summing'
+      ? { id: eBId, source: newId, target: edge.target, gain: edge.gain }
+      : { id: eBId, source: newId, target: edge.target, gain: '1' };
+
+  return {
+    graph: {
+      nodes: [...graph.nodes.map((n) => ({ ...n })), newNode],
+      edges: [...graph.edges.filter((e) => e.id !== edgeId).map((e) => ({ ...e })), eA, eB]
+    },
+    createdNodeId: newId,
+    label
+  };
+}
+
 export function swapInputOutputRoles(graph: SFGGraph): SFGGraph {
   const input = graph.nodes.find((n) => n.role === 'input');
   const output = graph.nodes.find((n) => n.role === 'output');

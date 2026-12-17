@@ -380,8 +380,9 @@ function routeOrthogonalBlockEdge(
     const midObstacles = obstacles.filter((w) => w.x > minX + 10 && w.x < maxX - 10);
     const chordHasObstacle = midObstacles.some((w) => Math.abs(w.y - avgY) < 58);
 
+    const sameDirIdx = sameDir.findIndex((e) => e.id === edge.id);
     const canBeStraight =
-      !edge.manualCurve && isForward && sameDir.length === 1 && !chordHasObstacle;
+      !edge.manualCurve && isForward && sameDirIdx === 0 && !chordHasObstacle;
 
     if (canBeStraight) {
       const p0: Point = { x: source.x + dirX * srcR.rx, y: source.y };
@@ -419,7 +420,7 @@ function routeOrthogonalBlockEdge(
     } else {
       if (prevOffset !== undefined) candidateSet.add(prevOffset);
       for (const c of [0, 88, -88, 146, -146, 206, -206, 270, -270, 340, -340]) {
-        if (c === 0 && (chordHasObstacle || !isForward || sameDir.length > 1)) continue;
+        if (c === 0 && (chordHasObstacle || !isForward || sameDirIdx > 0)) continue;
         candidateSet.add(c);
       }
       if (midObstacles.length > 0) {
@@ -556,7 +557,10 @@ function routeOrthogonalBlockEdge(
       arrowAngleDeg,
       signPos: signAtTarget
         ? isVertEntry
-          ? { x: endPt.x + (tPortOff >= 0 ? 14 : -14), y: endPt.y + exitSign * 14 }
+          ? {
+              x: endPt.x + (tPortOff < 0 ? -15 : tPortOff > 0 ? 15 : dirX > 0 ? -15 : 15),
+              y: endPt.y + exitSign * 14
+            }
           : { x: endPt.x - dirX * 14, y: endPt.y - 13 }
         : undefined
     };
@@ -1035,6 +1039,33 @@ function resolveLabelCollisions(
           } else {
             a.anchorPos.x += (dx >= 0 ? 1 : -1) * pushX * 0.65;
           }
+        }
+      }
+    }
+  }
+
+  // Separate nearby + / - polarity badges around multi-input summing junctions
+  const signedItems = items.filter((it) => it.signPos !== undefined);
+  const minSignDist = 24 * Math.max(0.85, componentScale);
+  for (let pass = 0; pass < 6; pass++) {
+    for (let i = 0; i < signedItems.length; i++) {
+      for (let j = i + 1; j < signedItems.length; j++) {
+        const a = signedItems[i].signPos!;
+        const b = signedItems[j].signPos!;
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < minSignDist) {
+          if (dist < 1) {
+            dx = 1;
+            dy = 0;
+            dist = 1;
+          }
+          const push = (minSignDist - dist) * 0.55;
+          a.x -= (dx / dist) * push;
+          a.y -= (dy / dist) * push;
+          b.x += (dx / dist) * push;
+          b.y += (dy / dist) * push;
         }
       }
     }

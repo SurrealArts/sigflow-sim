@@ -3,6 +3,7 @@ import {
   collapseBlockToNode,
   createBlankGraph,
   expandNodeToBlock,
+  insertNodeOnEdge,
   spawnBlockOnCanvas,
   spawnNodeOnCanvas,
   swapInputOutputRoles,
@@ -127,5 +128,22 @@ describe('Blank diagram, block spawning, and swap/convert operations', () => {
     const mason = solveByMason(swapped);
     expect(red.ok && mason.ok).toBe(true);
     expect(ratEqual(red.finalExpr!, parseExpr('G1*G2'))).toBe(true);
+  });
+
+  it('inserts inline summing junctions and takeoff points onto existing edges cleanly', () => {
+    const start = spawnBlockOnCanvas(createBlankGraph(), 300, 260).graph;
+    const sumRes = insertNodeOnEdge(start, start.edges[0].id, 220, 270, 'summing')!;
+    expect(sumRes).not.toBeNull();
+    const sumNode = sumRes.graph.nodes.find((n) => n.id === sumRes.createdNodeId)!;
+    expect(sumNode.nodeKind).toBe('summing');
+    expect(sumNode.y).toBe(260);
+    expect(sumRes.graph.edges).toHaveLength(2);
+    expect(sumRes.graph.edges[0].gain).toBe('1');
+    expect(sumRes.graph.edges[1].gain).toBe('G1');
+
+    const wireId = sumRes.graph.edges[0].id;
+    const takeRes = insertNodeOnEdge(sumRes.graph, wireId, 160, 255, 'takeoff')!;
+    expect(takeRes.graph.nodes.find((n) => n.id === takeRes.createdNodeId)?.nodeKind).toBe('takeoff');
+    expect(takeRes.graph.edges).toHaveLength(3);
   });
 });

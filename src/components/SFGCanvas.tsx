@@ -94,6 +94,13 @@ interface SFGCanvasProps {
   onCommitNodesMove: (nodes: SFGNode[]) => void;
   onAddAtCanvas: (x: number, y: number) => void;
   onSplitEdge: (edgeId: string, x: number, y: number) => void;
+  onSplitEdgeWithSum: (
+    edgeId: string,
+    x: number,
+    y: number,
+    connectFromNodeId?: string
+  ) => string | null;
+  onCreateTakeoffOnEdge: (edgeId: string, x: number, y: number) => string | null;
   onAddEdge: (sourceId: string, targetId: string) => string | null;
   onUpdateEdgeGain: (edgeId: string, gain: string) => void;
   onFlipEdgeSign: (edgeId: string) => void;
@@ -139,6 +146,8 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     onCommitNodesMove,
     onAddAtCanvas,
     onSplitEdge,
+    onSplitEdgeWithSum,
+    onCreateTakeoffOnEdge,
     onAddEdge,
     onUpdateEdgeGain,
     onFlipEdgeSign,
@@ -794,7 +803,37 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       onSplitEdge(edge.id, Math.round(pt.x), Math.round(pt.y));
       return;
     }
+    if (editable && mode === 'add-sum') {
+      const pt = toWorld(e.clientX, e.clientY);
+      onSplitEdgeWithSum(edge.id, Math.round(pt.x), Math.round(pt.y));
+      return;
+    }
     if (editable && mode === 'add-edge') {
+      const routed = routedEdges.find((r) => r.edge.id === edge.id);
+      if (viewMode === 'block' && routed?.isUnityWire) {
+        const pt = toWorld(e.clientX, e.clientY);
+        if (pendingSourceId) {
+          onSplitEdgeWithSum(edge.id, Math.round(pt.x), Math.round(pt.y), pendingSourceId);
+          setPendingSourceId(null);
+          setHoverConnectTarget(null);
+          setCursorWorld(null);
+        } else {
+          const takeoffId = onCreateTakeoffOnEdge(edge.id, Math.round(pt.x), Math.round(pt.y));
+          if (takeoffId) {
+            setPendingSourceId(takeoffId);
+            setHoverConnectTarget(null);
+            setCursorWorld(pt);
+            dragRef.current = {
+              type: 'connect',
+              sourceId: takeoffId,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              dragged: false
+            };
+            svgRef.current?.setPointerCapture(e.pointerId);
+          }
+        }
+      }
       return;
     }
     const mod = getModifier(e);
@@ -1686,6 +1725,11 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                 if (editable && mode === 'add-node') {
                   const pt = toWorld(e.clientX, e.clientY);
                   onSplitEdge(edge.id, Math.round(pt.x), Math.round(pt.y));
+                  return;
+                }
+                if (editable && mode === 'add-sum') {
+                  const pt = toWorld(e.clientX, e.clientY);
+                  onSplitEdgeWithSum(edge.id, Math.round(pt.x), Math.round(pt.y));
                   return;
                 }
                 const mod = getModifier(e);

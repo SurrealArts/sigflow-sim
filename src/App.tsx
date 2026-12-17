@@ -19,6 +19,8 @@ import {
   createBlankGraph,
   expandNodeToBlock,
   flipEdgeGainSign,
+  insertNodeOnEdge,
+  nextGainSymbol,
   nextNodeLabel,
   spawnBlockOnCanvas,
   spawnNodeOnCanvas,
@@ -448,7 +450,7 @@ export default function App() {
       id: `e_${Date.now().toString(36)}_b`,
       source: newNodeId,
       target: edge.target,
-      gain: viewMode === 'block' ? nextNodeLabel(graph.nodes, 'G') : '1'
+      gain: viewMode === 'block' ? nextGainSymbol(graph.edges, 'G') : '1'
     };
 
     const next: SFGGraph = {
@@ -458,6 +460,44 @@ export default function App() {
     commitGraph(next);
     selectOnlyEdge(eB.id);
     setStatusMessage(`Inserted ${newNode.label} along branch`);
+  };
+
+  const handleSplitEdgeWithSum = (
+    edgeId: string,
+    x: number,
+    y: number,
+    connectFromNodeId?: string
+  ): string | null => {
+    const res = insertNodeOnEdge(graph, edgeId, x, y, 'summing');
+    if (!res) return null;
+    if (connectFromNodeId) {
+      const connEdge: SFGEdge = {
+        id: `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        source: connectFromNodeId,
+        target: res.createdNodeId,
+        gain: '1'
+      };
+      commitGraph({
+        nodes: res.graph.nodes,
+        edges: [...res.graph.edges, connEdge]
+      });
+      selectOnlyEdge(connEdge.id);
+      setStatusMessage(`Connected into new summing junction ${res.label} (⊕)`);
+    } else {
+      commitGraph(res.graph);
+      selectOnlyNode(res.createdNodeId);
+      setStatusMessage(`Inserted summing junction ${res.label} (⊕) inline`);
+    }
+    return res.createdNodeId;
+  };
+
+  const handleCreateTakeoffOnEdge = (edgeId: string, x: number, y: number): string | null => {
+    const res = insertNodeOnEdge(graph, edgeId, x, y, 'takeoff');
+    if (!res) return null;
+    commitGraph(res.graph);
+    selectOnlyNode(res.createdNodeId);
+    setStatusMessage(`Created takeoff point ${res.label} (•) on wire`);
+    return res.createdNodeId;
   };
 
   const handleAddEdge = (sourceId: string, targetId: string): string | null => {
@@ -906,6 +946,8 @@ export default function App() {
             onCommitNodesMove={(nodes) => commitGraph({ ...graph, nodes })}
             onAddAtCanvas={handleAddAtCanvas}
             onSplitEdge={handleSplitEdge}
+            onSplitEdgeWithSum={handleSplitEdgeWithSum}
+            onCreateTakeoffOnEdge={handleCreateTakeoffOnEdge}
             onAddEdge={handleAddEdge}
             onUpdateEdgeGain={handleUpdateEdgeGain}
             onFlipEdgeSign={handleFlipEdgeSign}

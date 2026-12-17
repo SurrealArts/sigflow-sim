@@ -220,4 +220,20 @@ describe('Square Block Diagram & Curved SFG Routing', () => {
     );
     expect(soleTerminal.routedEdges[0].isUnityWire).toBe(false);
   });
+
+  it('keeps primary parallel branch straight on spine and separates summing polarity badges', () => {
+    const pvf = PRESETS.find((p) => p.id === 'parallel-velocity-feedback')!.graph;
+    const { routedEdges } = routeGraphEdges(pvf, 'block');
+    const upperTen = routedEdges.find((r) => r.edge.id === 'e3')!;
+    const lowerTen = routedEdges.find((r) => r.edge.id === 'e4')!;
+    expect(upperTen.effectiveCurve).toBe(0);
+    expect(lowerTen.effectiveCurve).toBeGreaterThan(50);
+
+    const signs = routedEdges.filter((r) => r.signPos !== undefined).map((r) => r.signPos!);
+    for (let i = 0; i < signs.length; i++) {
+      for (let j = i + 1; j < signs.length; j++) {
+        expect(Math.hypot(signs[i].x - signs[j].x, signs[i].y - signs[j].y)).toBeGreaterThanOrEqual(20);
+      }
+    }
+  });
 });
