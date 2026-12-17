@@ -1,4 +1,4 @@
-import { GitMerge, Network, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, ChevronUp, GitMerge, Network, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MasonPanel, type MasonFocusSelection, buildMasonHighlight } from './components/MasonPanel';
@@ -11,27 +11,49 @@ import { solveByMason } from './engine/mason';
 import { cloneGraph } from './engine/normalize';
 import { solveByReduction } from './engine/reduction';
 import { verifyEquivalence } from './engine/verify';
-import type { SFGEdge, SFGGraph, SFGNode } from './types/graph';
-import { autoLayoutGraph, computeEdgeGeometry, suggestCurveOffset } from './utils/geometry';
+import type { DiagramViewMode, SFGEdge, SFGGraph, SFGNode } from './types/graph';
+import { autoLayoutGraph, detectLinearSpine } from './utils/geometry';
+import { routeGraphEdges } from './utils/routing';
 
 type ActiveTab = 'edit' | 'reduction' | 'mason';
+type SheetState = 'minimized' | 'half' | 'expanded';
 
-const STORAGE_KEY = 'sigflow-sim:state:v1';
+const STORAGE_KEY = 'sigflow-sim:state:v2';
 const MAX_HISTORY = 50;
 
-function loadInitialState(): { graph: SFGGraph; presetId: string } {
+function loadInitialState(): {
+  graph: SFGGraph;
+  presetId: string;
+  viewMode: DiagramViewMode;
+  physicsEnabled: boolean;
+} {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as { graph?: SFGGraph; presetId?: string };
+      const parsed = JSON.parse(raw) as {
+        graph?: SFGGraph;
+        presetId?: string;
+        viewMode?: DiagramViewMode;
+        physicsEnabled?: boolean;
+      };
       if (parsed.graph && Array.isArray(parsed.graph.nodes) && Array.isArray(parsed.graph.edges)) {
-        return { graph: parsed.graph, presetId: parsed.presetId ?? 'custom' };
+        return {
+          graph: parsed.graph,
+          presetId: parsed.presetId ?? 'custom',
+          viewMode: parsed.viewMode === 'sfg' ? 'sfg' : 'block',
+          physicsEnabled: parsed.physicsEnabled ?? true
+        };
       }
     }
   } catch {
     // ignore corrupted storage
   }
-  return { graph: cloneGraph(PRESETS[0].graph), presetId: PRESETS[0].id };
+  return {
+    graph: cloneGraph(PRESETS[0].graph),
+    presetId: PRESETS[0].id,
+    viewMode: 'block',
+    physicsEnabled: true
+  };
 }
 
 function getSystemPrefersDark(): boolean {
@@ -54,11 +76,14 @@ export default function App() {
 
   const [graph, setGraph] = useState<SFGGraph>(initial.graph);
   const [activePresetId, setActivePresetId] = useState<string>(initial.presetId);
+  const [viewMode, setViewMode] = useState<DiagramViewMode>(initial.viewMode);
+  const [physicsEnabled, setPhysicsEnabled] = useState<boolean>(initial.physicsEnabled);
   const [history, setHistory] = useState<SFGGraph[]>([initial.graph]);
   const [historyIdx, setHistoryIdx] = useState<number>(0);
 
   const [mode, setMode] = useState<ToolMode>('select');
   const [activeTab, setActiveTab] = useState<ActiveTab>('edit');
+  const [sheetState, setSheetState] = useState<SheetState>('minimized');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
@@ -73,16 +98,19 @@ export default function App() {
   const canvasRef = useRef<SFGCanvasHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Persist graph in localStorage
+  // Persist graph & preferences
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ graph, presetId: activePresetId }));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ graph, presetId: activePresetId, viewMode, physicsEnabled })
+      );
     } catch {
       // ignore quota errors
     }
-  }, [graph, activePresetId]);
+  }, [graph, activePresetId, viewMode, physicsEnabled]);
 
-  // Sync theme with OS preference changes & other tabs (Modern Web Guidance)
+  // Sync theme with OS preference & other tabs (Modern Web Guidance)
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const sync = () => {
@@ -176,7 +204,6 @@ export default function App() {
     [reductionResult, masonResult]
   );
 
-  // Clamp reduction step index when graph changes
   useEffect(() => {
     if (reductionResult.steps.length === 0) {
       setReductionStepIdx(0);
@@ -207,7 +234,7 @@ export default function App() {
     const hasInput = graph.nodes.some((n) => n.role === 'input');
     const hasOutput = graph.nodes.some((n) => n.role === 'output');
     const role = !hasInput ? 'input' : !hasOutput ? 'output' : 'internal';
-    const nextNode: SFGNode = { id, label: `X${nIdx}`, x, y, role };
+    const nextNode: SFGNode = { id, label: `X${nIdx}`, x, y, role, linear: false };
     const next = { ...graph, nodes: [...graph.nodes, nextNode] };
     commitGraph(next);
     setSelectedNodeId(id);
@@ -215,10 +242,58 @@ export default function App() {
     setStatusMessage(`Added node ${nextNode.label}`);
   };
 
+  const handleSplitEdge = (edgeId: string, x: number, y: number) => {
+    const edge = graph.edges.find((e) => e.id === edgeId);
+    if (!edge) return;
+    const src = graph.nodes.find((n) => n.id === edge.source);
+    const tgt = graph.nodes.find((n) => n.id === edge.target);
+    const existingLabels = new Set(graph.nodes.map((n) => n.label));
+    let nIdx = 1;
+    while (existingLabels.has(`X${nIdx}`)) nIdx++;
+
+    const newNodeId = `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const bothLinear = src && tgt && src.linear !== false && tgt.linear !== false;
+    const nodeY = bothLinear ? Math.round((src.y + tgt.y) / 2) : y;
+    const newNode: SFGNode = {
+      id: newNodeId,
+      label: `X${nIdx}`,
+      x,
+      y: nodeY,
+      role: 'internal',
+      linear: Boolean(bothLinear)
+    };
+
+    const eA: SFGEdge = {
+      id: `e_${Date.now().toString(36)}_a`,
+      source: edge.source,
+      target: newNodeId,
+      gain: edge.gain
+    };
+    const eB: SFGEdge = {
+      id: `e_${Date.now().toString(36)}_b`,
+      source: newNodeId,
+      target: edge.target,
+      gain: viewMode === 'block' ? `G${nIdx}` : '1'
+    };
+
+    const next: SFGGraph = {
+      nodes: [...graph.nodes, newNode],
+      edges: [...graph.edges.filter((e) => e.id !== edgeId), eA, eB]
+    };
+    commitGraph(next);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(eB.id);
+    setStatusMessage(`Inserted ${newNode.label} along branch`);
+  };
+
   const handleAddEdge = (sourceId: string, targetId: string): string | null => {
     const id = `e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const curveOffset = suggestCurveOffset(graph.edges, sourceId, targetId);
-    const nextEdge: SFGEdge = { id, source: sourceId, target: targetId, gain: '1', curveOffset };
+    const nextEdge: SFGEdge = {
+      id,
+      source: sourceId,
+      target: targetId,
+      gain: viewMode === 'block' ? 'G1' : '1'
+    };
     const next = { ...graph, edges: [...graph.edges, nextEdge] };
     commitGraph(next);
     setSelectedNodeId(null);
@@ -227,15 +302,25 @@ export default function App() {
     return id;
   };
 
-  const handleUpdateNode = (nodeId: string, patch: Partial<Pick<SFGNode, 'label' | 'role'>>) => {
+  const handleUpdateNode = (
+    nodeId: string,
+    patch: Partial<Pick<SFGNode, 'label' | 'role' | 'linear'>>
+  ) => {
     const nextNodes = graph.nodes.map((n) => {
       if (n.id === nodeId) return { ...n, ...patch };
-      // Ensure single input / single output
       if (patch.role === 'input' && n.role === 'input') return { ...n, role: 'internal' as const };
       if (patch.role === 'output' && n.role === 'output') return { ...n, role: 'internal' as const };
       return n;
     });
     commitGraph({ ...graph, nodes: nextNodes });
+  };
+
+  const handleToggleNodeLinear = (nodeId: string) => {
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const nextLinear = node.linear === false;
+    handleUpdateNode(nodeId, { linear: nextLinear });
+    setStatusMessage(`${node.label} set to ${nextLinear ? 'Linear Spine' : 'Free 2D'}`);
   };
 
   const handleDeleteNode = useCallback(
@@ -256,21 +341,72 @@ export default function App() {
     commitGraph({ ...graph, edges: nextEdges });
   };
 
+  const handleFlipEdgeSign = (edgeId: string) => {
+    const edge = graph.edges.find((e) => e.id === edgeId);
+    if (!edge) return;
+    const g = edge.gain.trim();
+    let nextGain: string;
+    if (g.startsWith('-(') && g.endsWith(')')) {
+      nextGain = g.slice(2, -1);
+    } else if (g.startsWith('-') && !/[+-]/.test(g.slice(1))) {
+      nextGain = g.slice(1);
+    } else if (g.startsWith('+')) {
+      nextGain = `-${g.slice(1)}`;
+    } else if (/[+-]/.test(g)) {
+      nextGain = `-(${g})`;
+    } else {
+      nextGain = `-${g}`;
+    }
+    handleUpdateEdgeGain(edgeId, nextGain);
+    setStatusMessage(`Flipped gain sign to ${nextGain}`);
+  };
+
   const handleUpdateEdgeCurveLive = (edgeId: string, curveOffset: number) => {
     setGraph((prev) => ({
       ...prev,
-      edges: prev.edges.map((e) => (e.id === edgeId ? { ...e, curveOffset } : e))
+      edges: prev.edges.map((e) =>
+        e.id === edgeId ? { ...e, curveOffset, manualCurve: true } : e
+      )
     }));
   };
 
   const handleCommitEdgeCurve = (edgeId: string, curveOffset: number) => {
-    const nextEdges = graph.edges.map((e) => (e.id === edgeId ? { ...e, curveOffset } : e));
+    const nextEdges = graph.edges.map((e) =>
+      e.id === edgeId ? { ...e, curveOffset, manualCurve: true } : e
+    );
     commitGraph({ ...graph, edges: nextEdges });
+  };
+
+  const handleResetEdgeAutoRoute = (edgeId: string) => {
+    const nextEdges = graph.edges.map((e) =>
+      e.id === edgeId ? { ...e, manualCurve: undefined, curveOffset: undefined } : e
+    );
+    commitGraph({ ...graph, edges: nextEdges });
+    setStatusMessage('Reset branch to auto-routing');
+  };
+
+  const handleResetAllAutoRoute = () => {
+    const nextEdges = graph.edges.map((e) => ({
+      ...e,
+      manualCurve: undefined,
+      curveOffset: undefined
+    }));
+    commitGraph({ ...graph, edges: nextEdges });
+    setStatusMessage('Auto-routed all branches');
+  };
+
+  const handleAutoDetectSpine = () => {
+    const detected = autoLayoutGraph(detectLinearSpine(graph));
+    commitGraph(detected);
+    setStatusMessage('Detected linear spine and arranged diagram');
+    window.requestAnimationFrame(() => canvasRef.current?.fitView());
   };
 
   const handleReverseEdge = (edgeId: string) => {
     const nextEdges = graph.edges.map((e) =>
-      e.id === edgeId ? { ...e, source: e.target, target: e.source } : e
+      e.id === edgeId
+        ? { ...e, source: e.target, target: e.source, manualCurve: undefined, curveOffset: undefined }
+        : e
     );
     commitGraph({ ...graph, edges: nextEdges });
     setStatusMessage('Reversed branch direction');
@@ -292,17 +428,17 @@ export default function App() {
   const handleAutoLayout = () => {
     const laidOut = autoLayoutGraph(graph);
     commitGraph(laidOut, activePresetId);
-    setStatusMessage('Auto-arranged nodes left-to-right');
+    setStatusMessage('Auto-arranged nodes respecting linear flags');
     window.requestAnimationFrame(() => canvasRef.current?.fitView());
   };
 
   const handleClearGraph = () => {
     const minimal: SFGGraph = {
       nodes: [
-        { id: 'nR', label: 'R', x: 140, y: 260, role: 'input' },
-        { id: 'nY', label: 'Y', x: 560, y: 260, role: 'output' }
+        { id: 'nR', label: 'R', x: 140, y: 260, role: 'input', linear: true },
+        { id: 'nY', label: 'Y', x: 560, y: 260, role: 'output', linear: true }
       ],
-      edges: [{ id: 'e1', source: 'nR', target: 'nY', gain: 'G1', curveOffset: 0 }]
+      edges: [{ id: 'e1', source: 'nR', target: 'nY', gain: 'G1' }]
     };
     commitGraph(minimal);
     setSelectedNodeId(null);
@@ -343,28 +479,37 @@ export default function App() {
   };
 
   const handleExportSvg = () => {
-    // Build a clean standalone SVG with embedded text labels
-    const pad = 80;
-    const xs = graph.nodes.map((n) => n.x);
-    const ys = graph.nodes.map((n) => n.y);
+    const { routedEdges } = routeGraphEdges(graph, viewMode);
+    const pad = 90;
+    const xs = [
+      ...graph.nodes.map((n) => n.x),
+      ...routedEdges.map((r) => r.anchorPos.x)
+    ];
+    const ys = [
+      ...graph.nodes.map((n) => n.y),
+      ...routedEdges.map((r) => r.anchorPos.y)
+    ];
     const minX = (xs.length ? Math.min(...xs) : 0) - pad;
-    const minY = (ys.length ? Math.min(...ys) : 0) - pad - 40;
+    const minY = (ys.length ? Math.min(...ys) : 0) - pad;
     const maxX = (xs.length ? Math.max(...xs) : 600) + pad;
     const maxY = (ys.length ? Math.max(...ys) : 400) + pad;
     const width = Math.max(300, maxX - minX);
     const height = Math.max(240, maxY - minY);
 
-    const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
-    const edgesMarkup = graph.edges
-      .map((edge) => {
-        const s = nodeMap.get(edge.source);
-        const t = nodeMap.get(edge.target);
-        if (!s || !t) return '';
-        const g = computeEdgeGeometry(s, t, edge.curveOffset ?? 0);
+    const edgesMarkup = routedEdges
+      .map((r) => {
+        const boxMarkup =
+          viewMode === 'block' && r.isUnityWire
+            ? ''
+            : viewMode === 'block'
+              ? `<rect x="${(r.anchorPos.x - 28).toFixed(1)}" y="${(r.anchorPos.y - 16).toFixed(1)}" width="56" height="32" rx="6" fill="#ffffff" stroke="#475569" stroke-width="1.6" />
+                 <text x="${r.anchorPos.x.toFixed(1)}" y="${r.anchorPos.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="monospace" font-size="13" font-weight="600" fill="#0f172a">${escapeXml(r.edge.gain.replace(/^-/, ''))}</text>`
+              : `<text x="${r.anchorPos.x.toFixed(1)}" y="${r.anchorPos.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="monospace" font-size="13" font-weight="600" fill="#0f172a">${escapeXml(r.edge.gain)}</text>`;
+
         return `
-          <path d="${g.pathD}" fill="none" stroke="#475569" stroke-width="2" />
-          <polygon points="-7,-4.5 7,0 -7,4.5" transform="translate(${g.arrowPoint.x.toFixed(1)},${g.arrowPoint.y.toFixed(1)}) rotate(${g.arrowAngleDeg.toFixed(1)})" fill="#475569" />
-          <text x="${g.labelPoint.x.toFixed(1)}" y="${g.labelPoint.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="monospace" font-size="13" font-weight="600" fill="#0f172a">${escapeXml(edge.gain)}</text>
+          <path d="${r.geom.pathD}" fill="none" stroke="#475569" stroke-width="2" />
+          <polygon points="-7,-4.5 7,0 -7,4.5" transform="translate(${r.arrowPoint.x.toFixed(1)},${r.arrowPoint.y.toFixed(1)}) rotate(${r.arrowAngleDeg.toFixed(1)})" fill="#475569" />
+          ${boxMarkup}
         `;
       })
       .join('');
@@ -391,7 +536,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sigflow-${activePresetId}.svg`;
+    a.download = `sigflow-${activePresetId}-${viewMode}.svg`;
     a.click();
     URL.revokeObjectURL(url);
     setStatusMessage('Exported SVG diagram');
@@ -439,6 +584,7 @@ export default function App() {
       else if (k === 'n') setMode('add-node');
       else if (k === 'b') setMode('add-edge');
       else if (k === 'x') setMode('delete');
+      else if (k === 'p') setPhysicsEnabled((p) => !p);
       else if (k === 'f') canvasRef.current?.fitView();
       else if ((e.key === 'Delete' || e.key === 'Backspace') && activeTab === 'edit') {
         if (selectedEdgeId) handleDeleteEdge(selectedEdgeId);
@@ -449,7 +595,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTab, handleDeleteEdge, handleDeleteNode, redo, selectedEdgeId, selectedNodeId, undo]);
 
-  // Decide what graph & highlights the canvas renders based on activeTab
   const currentReductionStep =
     reductionResult.ok && reductionResult.steps.length > 0
       ? reductionResult.steps[Math.min(reductionStepIdx, reductionResult.steps.length - 1)]
@@ -481,9 +626,35 @@ export default function App() {
     [graph.edges, selectedEdgeId]
   );
 
+  const cycleSheetState = () => {
+    setSheetState((s) => (s === 'minimized' ? 'half' : s === 'half' ? 'expanded' : 'minimized'));
+  };
+
+  const handleTabClick = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    if (sheetState === 'minimized') {
+      setSheetState('half');
+    }
+  };
+
   return (
     <div className="app-shell">
       <Toolbar
+        viewMode={viewMode}
+        onViewModeChange={(vm) => {
+          setViewMode(vm);
+          setStatusMessage(
+            vm === 'block' ? 'Converted to Block Diagram view' : 'Converted to Signal Flow Graph view'
+          );
+        }}
+        physicsEnabled={physicsEnabled}
+        onTogglePhysics={() => {
+          setPhysicsEnabled((p) => {
+            const next = !p;
+            setStatusMessage(next ? 'Elastic physics enabled' : 'Elastic physics paused');
+            return next;
+          });
+        }}
         mode={mode}
         onModeChange={(m) => {
           setMode(m);
@@ -516,11 +687,13 @@ export default function App() {
         onChange={handleImportFile}
       />
 
-      <main className="workbench">
+      <main className={`workbench sheet-state-${sheetState}`}>
         <section className="canvas-pane" aria-label="Signal flow graph canvas">
           <SFGCanvas
             ref={canvasRef}
             graph={canvasGraph}
+            viewMode={viewMode}
+            physicsEnabled={physicsEnabled}
             editable={activeTab === 'edit'}
             mode={mode}
             selectedNodeId={selectedNodeId}
@@ -536,10 +709,14 @@ export default function App() {
             onMoveNodesLive={(nodes) => setGraph((prev) => ({ ...prev, nodes }))}
             onCommitNodesMove={(nodes) => commitGraph({ ...graph, nodes })}
             onAddNode={handleAddNode}
+            onSplitEdge={handleSplitEdge}
             onAddEdge={handleAddEdge}
             onUpdateEdgeGain={handleUpdateEdgeGain}
+            onFlipEdgeSign={handleFlipEdgeSign}
+            onResetEdgeAutoRoute={handleResetEdgeAutoRoute}
             onUpdateEdgeCurveLive={handleUpdateEdgeCurveLive}
             onCommitEdgeCurve={handleCommitEdgeCurve}
+            onToggleNodeLinear={handleToggleNodeLinear}
             onDeleteNode={handleDeleteNode}
             onDeleteEdge={handleDeleteEdge}
             reductionHighlight={
@@ -574,14 +751,45 @@ export default function App() {
           />
         </section>
 
-        <aside className="side-pane" aria-label="Inspector and symbolic solvers">
+        <aside
+          className={`side-pane sheet-${sheetState}`}
+          aria-label="Inspector and symbolic solvers"
+        >
+          <div className="sheet-handle-bar" onClick={cycleSheetState}>
+            <span className="sheet-toggle-btn" aria-hidden="true">
+              {sheetState === 'minimized' ? 'Open Panel' : sheetState === 'half' ? 'Expand' : 'Minimize'}
+            </span>
+            <div className="sheet-grip" aria-hidden="true" />
+            <button
+              type="button"
+              className="sheet-toggle-btn"
+              aria-label={
+                sheetState === 'minimized'
+                  ? 'Expand bottom panel'
+                  : sheetState === 'half'
+                    ? 'Maximize bottom panel'
+                    : 'Minimize bottom panel'
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                cycleSheetState();
+              }}
+            >
+              {sheetState === 'expanded' ? (
+                <ChevronDown size={15} aria-hidden="true" />
+              ) : (
+                <ChevronUp size={15} aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
           <div className="side-tabs" role="tablist" aria-label="Workspace mode">
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'edit'}
               className="tab-btn"
-              onClick={() => setActiveTab('edit')}
+              onClick={() => handleTabClick('edit')}
             >
               <SlidersHorizontal size={14} aria-hidden="true" />
               <span>Inspector</span>
@@ -591,7 +799,7 @@ export default function App() {
               role="tab"
               aria-selected={activeTab === 'reduction'}
               className="tab-btn"
-              onClick={() => setActiveTab('reduction')}
+              onClick={() => handleTabClick('reduction')}
             >
               <GitMerge size={14} aria-hidden="true" />
               <span>Reduction</span>
@@ -601,7 +809,7 @@ export default function App() {
               role="tab"
               aria-selected={activeTab === 'mason'}
               className="tab-btn"
-              onClick={() => setActiveTab('mason')}
+              onClick={() => handleTabClick('mason')}
             >
               <Network size={14} aria-hidden="true" />
               <span>Mason&apos;s Rule</span>
@@ -612,17 +820,22 @@ export default function App() {
             {activeTab === 'edit' && (
               <InspectorPanel
                 graph={graph}
+                viewMode={viewMode}
                 selectedNode={selectedNode}
                 selectedEdge={selectedEdge}
                 onUpdateNode={handleUpdateNode}
                 onDeleteNode={handleDeleteNode}
                 onUpdateEdgeGain={handleUpdateEdgeGain}
+                onFlipEdgeSign={handleFlipEdgeSign}
                 onUpdateEdgeCurve={(edgeId, curveOffset) => {
                   const nextEdges = graph.edges.map((e) =>
-                    e.id === edgeId ? { ...e, curveOffset } : e
+                    e.id === edgeId ? { ...e, curveOffset, manualCurve: true } : e
                   );
                   commitGraph({ ...graph, edges: nextEdges });
                 }}
+                onResetEdgeAutoRoute={handleResetEdgeAutoRoute}
+                onResetAllAutoRoute={handleResetAllAutoRoute}
+                onAutoDetectSpine={handleAutoDetectSpine}
                 onReverseEdge={handleReverseEdge}
                 onDeleteEdge={handleDeleteEdge}
                 onClearGraph={handleClearGraph}

@@ -95,7 +95,8 @@ export function normalizeInputForSolving(graph: SFGGraph): {
     x: inputNode.x - 130,
     y: inputNode.y,
     role: 'input',
-    synthetic: true
+    synthetic: true,
+    linear: inputNode.linear ?? true
   };
 
   const nextNodes: SFGNode[] = [

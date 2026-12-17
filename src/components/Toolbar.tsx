@@ -1,5 +1,7 @@
 import {
+  Activity,
   BookOpen,
+  Box,
   Download,
   GitBranchPlus,
   LayoutGrid,
@@ -8,17 +10,22 @@ import {
   MousePointer2,
   PlusCircle,
   Redo2,
+  Share2,
   Sun,
   Trash2,
   Undo2,
   Upload
 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import type { PresetDefinition } from '../types/graph';
+import type { DiagramViewMode, PresetDefinition } from '../types/graph';
 
 export type ToolMode = 'select' | 'add-node' | 'add-edge' | 'delete';
 
 interface ToolbarProps {
+  viewMode: DiagramViewMode;
+  onViewModeChange: (viewMode: DiagramViewMode) => void;
+  physicsEnabled: boolean;
+  onTogglePhysics: () => void;
   mode: ToolMode;
   onModeChange: (mode: ToolMode) => void;
   presets: PresetDefinition[];
@@ -40,6 +47,10 @@ interface ToolbarProps {
 }
 
 export function Toolbar({
+  viewMode,
+  onViewModeChange,
+  physicsEnabled,
+  onTogglePhysics,
   mode,
   onModeChange,
   presets,
@@ -116,7 +127,7 @@ export function Toolbar({
           </div>
           <div className="brand-text">
             <span className="brand-title">SigFlow Sim</span>
-            <span className="brand-sub">Signal Flow Graph &amp; Symbolic Solver</span>
+            <span className="brand-sub">Block Diagram &amp; SFG Symbolic Solver</span>
           </div>
         </div>
 
@@ -128,6 +139,31 @@ export function Toolbar({
           aria-controls="sfg-canvas"
           className="toolbar-main"
         >
+          <div role="group" aria-label="Representation view" className="toolbar-group view-switch">
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={viewMode === 'block'}
+              aria-label="Block diagram view"
+              title="Block Diagram View (Boxes & Summing Junctions)"
+              onClick={() => onViewModeChange('block')}
+            >
+              <Box size={14} aria-hidden="true" />
+              <span>Block</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={viewMode === 'sfg'}
+              aria-label="Signal flow graph view"
+              title="Signal Flow Graph View (Nodes & Directed Branches)"
+              onClick={() => onViewModeChange('sfg')}
+            >
+              <Share2 size={14} aria-hidden="true" />
+              <span>SFG</span>
+            </button>
+          </div>
+
           <div role="group" aria-label="Presets" className="toolbar-group">
             <select
               aria-label="Load preset diagram"
@@ -162,8 +198,8 @@ export function Toolbar({
               type="button"
               className="btn"
               aria-pressed={mode === 'add-node'}
-              aria-label="Add node (N)"
-              title="Add Node (N)"
+              aria-label="Add node or split wire (N)"
+              title="Add Node / Split Wire (N)"
               onClick={() => onModeChange('add-node')}
             >
               <PlusCircle size={15} aria-hidden="true" />
@@ -173,12 +209,12 @@ export function Toolbar({
               type="button"
               className="btn"
               aria-pressed={mode === 'add-edge'}
-              aria-label="Add branch (B)"
-              title="Add Branch (B)"
+              aria-label="Add branch or block (B)"
+              title="Connect Branch / Block (B)"
               onClick={() => onModeChange('add-edge')}
             >
               <GitBranchPlus size={15} aria-hidden="true" />
-              <span>Branch</span>
+              <span>Connect</span>
             </button>
             <button
               type="button"
@@ -194,7 +230,18 @@ export function Toolbar({
 
           <span role="separator" aria-orientation="vertical" className="toolbar-sep" />
 
-          <div role="group" aria-label="History and layout" className="toolbar-group">
+          <div role="group" aria-label="Physics and layout" className="toolbar-group">
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={physicsEnabled}
+              aria-label="Toggle reactive elastic physics (P)"
+              title="Reactive Elastic Physics (P)"
+              onClick={onTogglePhysics}
+            >
+              <Activity size={15} aria-hidden="true" />
+              <span>Elastic</span>
+            </button>
             <button
               type="button"
               className="btn btn-icon"
@@ -223,7 +270,7 @@ export function Toolbar({
               type="button"
               className="btn btn-icon"
               aria-label="Auto-layout nodes"
-              title="Auto-Layout Left-to-Right"
+              title="Auto-Arrange (Respects Linear Nodes)"
               onClick={onAutoLayout}
             >
               <LayoutGrid size={15} aria-hidden="true" />

@@ -1,4 +1,4 @@
-import type { SFGEdge, SFGGraph, SFGNode } from '../types/graph';
+import type { SFGGraph, SFGNode } from '../types/graph';
 
 export const NODE_RADIUS = 20;
 
@@ -10,38 +10,48 @@ export interface Point {
 export interface EdgeGeometry {
   isSelfLoop: boolean;
   pathD: string;
+  startPoint: Point;
+  endPoint: Point;
   labelPoint: Point;
   arrowPoint: Point;
   arrowAngleDeg: number;
   controlPoint: Point;
 }
 
+export function evalQuadraticBezier(p0: Point, p1: Point, p2: Point, t: number): Point {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x,
+    y: mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y
+  };
+}
+
 export function computeEdgeGeometry(
   source: SFGNode,
   target: SFGNode,
-  curveOffset = 0
+  curveOffset = 0,
+  sourceRadius = NODE_RADIUS,
+  targetRadius = NODE_RADIUS
 ): EdgeGeometry {
   if (source.id === target.id) {
-    // Self-loop above the node (curveOffset shifts horizontal tilt / height)
     const cx = source.x;
     const cy = source.y;
-    const r = NODE_RADIUS;
+    const r = Math.max(12, sourceRadius);
     const tilt = curveOffset * 0.6;
-    const loopHeight = 76 + Math.abs(curveOffset) * 0.35;
+    const loopHeight = 78 + Math.abs(curveOffset) * 0.35;
 
     const startX = cx - r * 0.55;
     const startY = cy - r * 0.83;
     const endX = cx + r * 0.55;
     const endY = cy - r * 0.83;
 
-    const c1x = cx - 44 + tilt;
+    const c1x = cx - 46 + tilt;
     const c1y = cy - loopHeight;
-    const c2x = cx + 44 + tilt;
+    const c2x = cx + 46 + tilt;
     const c2y = cy - loopHeight;
 
     const pathD = `M ${startX.toFixed(2)} ${startY.toFixed(2)} C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${endX.toFixed(2)} ${endY.toFixed(2)}`;
 
-    // Cubic bezier midpoint at t = 0.5
     const t = 0.5;
     const mt = 1 - t;
     const mx =
@@ -49,7 +59,6 @@ export function computeEdgeGeometry(
     const my =
       mt ** 3 * startY + 3 * mt ** 2 * t * c1y + 3 * mt * t ** 2 * c2y + t ** 3 * endY;
 
-    // Derivative at t = 0.5
     const dx =
       3 * mt ** 2 * (c1x - startX) + 6 * mt * t * (c2x - c1x) + 3 * t ** 2 * (endX - c2x);
     const dy =
@@ -59,9 +68,11 @@ export function computeEdgeGeometry(
     return {
       isSelfLoop: true,
       pathD,
+      startPoint: { x: startX, y: startY },
+      endPoint: { x: endX, y: endY },
       arrowPoint: { x: mx, y: my },
       arrowAngleDeg: angle,
-      labelPoint: { x: mx, y: my - 20 },
+      labelPoint: { x: mx, y: my - 22 },
       controlPoint: { x: cx + tilt, y: cy - loopHeight * 0.82 }
     };
   }
@@ -71,7 +82,6 @@ export function computeEdgeGeometry(
   const dist = Math.hypot(dx, dy) || 1;
   const ux = dx / dist;
   const uy = dy / dist;
-  // Normal perpendicular to chord (pointing "downward" for left-to-right edge, "upward" for right-to-left)
   const nx = -uy;
   const ny = ux;
 
@@ -81,29 +91,26 @@ export function computeEdgeGeometry(
   const ctrlX = midX + nx * curveOffset;
   const ctrlY = midY + ny * curveOffset;
 
-  // Clip start & end at node circle boundary
   const v1x = ctrlX - source.x;
   const v1y = ctrlY - source.y;
   const len1 = Math.hypot(v1x, v1y) || 1;
-  const startX = source.x + (v1x / len1) * NODE_RADIUS;
-  const startY = source.y + (v1y / len1) * NODE_RADIUS;
+  const startX = source.x + (v1x / len1) * sourceRadius;
+  const startY = source.y + (v1y / len1) * sourceRadius;
 
   const v2x = target.x - ctrlX;
   const v2y = target.y - ctrlY;
   const len2 = Math.hypot(v2x, v2y) || 1;
-  const endX = target.x - (v2x / len2) * NODE_RADIUS;
-  const endY = target.y - (v2y / len2) * NODE_RADIUS;
+  const endX = target.x - (v2x / len2) * targetRadius;
+  const endY = target.y - (v2y / len2) * targetRadius;
 
   const pathD = `M ${startX.toFixed(2)} ${startY.toFixed(2)} Q ${ctrlX.toFixed(2)} ${ctrlY.toFixed(2)} ${endX.toFixed(2)} ${endY.toFixed(2)}`;
 
-  // Midpoint of quadratic bezier at t = 0.5
   const arrowX = 0.25 * startX + 0.5 * ctrlX + 0.25 * endX;
   const arrowY = 0.25 * startY + 0.5 * ctrlY + 0.25 * endY;
   const tx = endX - startX;
   const ty = endY - startY;
   const angle = (Math.atan2(ty, tx) * 180) / Math.PI;
 
-  // Offset gain pill slightly off the line so it never sits directly on top of the arrowhead
   const labelShift = Math.abs(curveOffset) < 6 ? -20 : Math.sign(curveOffset) * 20;
   const labelPoint = {
     x: arrowX + nx * labelShift,
@@ -113,6 +120,8 @@ export function computeEdgeGeometry(
   return {
     isSelfLoop: false,
     pathD,
+    startPoint: { x: startX, y: startY },
+    endPoint: { x: endX, y: endY },
     arrowPoint: { x: arrowX, y: arrowY },
     arrowAngleDeg: angle,
     labelPoint,
@@ -121,38 +130,14 @@ export function computeEdgeGeometry(
 }
 
 /**
- * Compute default curve offset when adding a new edge between source and target
- * so it doesn't collide with existing edges between the same endpoints.
+ * Compute topological layer indices from the Input node.
  */
-export function suggestCurveOffset(edges: SFGEdge[], sourceId: string, targetId: string): number {
-  if (sourceId === targetId) {
-    const existingSelf = edges.filter((e) => e.source === sourceId && e.target === targetId);
-    return existingSelf.length * 36;
-  }
-  const sameDir = edges.filter((e) => e.source === sourceId && e.target === targetId);
-  const revDir = edges.filter((e) => e.source === targetId && e.target === sourceId);
-  if (sameDir.length === 0 && revDir.length === 0) return 0;
-  if (sameDir.length === 0 && revDir.length > 0) return 52;
-  const offsets = [0, -52, 52, -96, 96, -140, 140];
-  for (const cand of offsets) {
-    if (!sameDir.some((e) => Math.abs((e.curveOffset ?? 0) - cand) < 20)) {
-      return cand;
-    }
-  }
-  return (sameDir.length + 1) * 44;
-}
-
-/**
- * Topological left-to-right auto-layout for arbitrary SFGs.
- */
-export function autoLayoutGraph(graph: SFGGraph): SFGGraph {
-  if (graph.nodes.length === 0) return graph;
-
+export function computeTopologicalLayers(graph: SFGGraph): Map<string, number> {
   const input = graph.nodes.find((n) => n.role === 'input') ?? graph.nodes[0];
   const output = graph.nodes.find((n) => n.role === 'output') ?? graph.nodes[graph.nodes.length - 1];
-
-  // BFS distance from input node along forward edges
   const dist = new Map<string, number>();
+  if (!input) return dist;
+
   dist.set(input.id, 0);
   const queue: string[] = [input.id];
   while (queue.length > 0) {
@@ -167,27 +152,76 @@ export function autoLayoutGraph(graph: SFGGraph): SFGGraph {
   }
 
   let maxLayer = 0;
-  for (const d of dist.values()) {
-    if (d > maxLayer) maxLayer = d;
-  }
+  for (const d of dist.values()) maxLayer = Math.max(maxLayer, d);
   for (const n of graph.nodes) {
-    if (!dist.has(n.id)) {
-      dist.set(n.id, ++maxLayer);
-    }
+    if (!dist.has(n.id)) dist.set(n.id, ++maxLayer);
   }
+
   if (output && output.id !== input.id) {
-    const outDist = dist.get(output.id) ?? 1;
     let highestNonOut = 0;
     for (const n of graph.nodes) {
-      if (n.id !== output.id) {
-        highestNonOut = Math.max(highestNonOut, dist.get(n.id) ?? 0);
-      }
+      if (n.id !== output.id) highestNonOut = Math.max(highestNonOut, dist.get(n.id) ?? 0);
     }
-    if (outDist <= highestNonOut) {
+    if ((dist.get(output.id) ?? 1) <= highestNonOut) {
       dist.set(output.id, highestNonOut + 1);
     }
   }
+  return dist;
+}
 
+/**
+ * Marks nodes along the primary shortest path from Input to Output as linear: true,
+ * and branching off-spine nodes as linear: false.
+ */
+export function detectLinearSpine(graph: SFGGraph): SFGGraph {
+  const input = graph.nodes.find((n) => n.role === 'input');
+  const output = graph.nodes.find((n) => n.role === 'output');
+  if (!input || !output) return graph;
+
+  const parent = new Map<string, string>();
+  const visited = new Set<string>([input.id]);
+  const queue: string[] = [input.id];
+  let found = false;
+
+  while (queue.length > 0 && !found) {
+    const u = queue.shift()!;
+    for (const e of graph.edges) {
+      if (e.source === u && !visited.has(e.target)) {
+        visited.add(e.target);
+        parent.set(e.target, u);
+        if (e.target === output.id) {
+          found = true;
+          break;
+        }
+        queue.push(e.target);
+      }
+    }
+  }
+
+  const spineIds = new Set<string>([input.id, output.id]);
+  if (found) {
+    let cur: string | undefined = output.id;
+    while (cur) {
+      spineIds.add(cur);
+      cur = parent.get(cur);
+    }
+  }
+
+  return {
+    nodes: graph.nodes.map((n) => ({ ...n, linear: spineIds.has(n.id) })),
+    edges: graph.edges.map((e) => ({ ...e }))
+  };
+}
+
+/**
+ * Linearity-aware topological left-to-right auto-layout:
+ * - Nodes with linear !== false stay aligned on the central horizontal spine.
+ * - Nodes with linear === false in each column arrange symmetrically above & below the spine.
+ */
+export function autoLayoutGraph(graph: SFGGraph): SFGGraph {
+  if (graph.nodes.length === 0) return graph;
+
+  const dist = computeTopologicalLayers(graph);
   const layers = new Map<number, SFGNode[]>();
   for (const n of graph.nodes) {
     const l = dist.get(n.id) ?? 0;
@@ -196,33 +230,55 @@ export function autoLayoutGraph(graph: SFGGraph): SFGGraph {
     layers.set(l, list);
   }
 
-  const xStep = 165;
-  const yStep = 135;
-  const startX = 90;
-  const centerY = 260;
+  const linearNodes = graph.nodes.filter((n) => n.linear !== false);
+  const centerY =
+    linearNodes.length > 0
+      ? Math.round(linearNodes.reduce((acc, n) => acc + n.y, 0) / linearNodes.length)
+      : 260;
 
-  const nextNodes = graph.nodes.map((n) => {
-    const l = dist.get(n.id) ?? 0;
-    const siblings = layers.get(l) ?? [n];
-    const idx = siblings.findIndex((s) => s.id === n.id);
-    const totalH = (siblings.length - 1) * yStep;
-    return {
-      ...n,
-      x: startX + l * xStep,
-      y: centerY - totalH / 2 + idx * yStep
-    };
-  });
+  const xStep = 180;
+  const yBranchStep = 135;
+  const startX = 85;
+
+  const nextPos = new Map<string, Point>();
+
+  for (const [layerIdx, group] of layers) {
+    const spineGroup = group.filter((n) => n.linear !== false);
+    const freeGroup = group.filter((n) => n.linear === false);
+
+    // Place linear nodes on the spine (spread horizontally if multiple share a layer)
+    spineGroup.forEach((n, idx) => {
+      nextPos.set(n.id, {
+        x: startX + layerIdx * xStep + idx * 95,
+        y: centerY
+      });
+    });
+
+    // Place non-linear nodes symmetrically above and below the spine
+    freeGroup.forEach((n, idx) => {
+      const tier = Math.floor(idx / 2) + 1;
+      const sign = idx % 2 === 0 ? -1 : 1;
+      nextPos.set(n.id, {
+        x: startX + layerIdx * xStep,
+        y: centerY + sign * tier * yBranchStep
+      });
+    });
+  }
 
   return {
-    nodes: nextNodes,
-    edges: graph.edges.map((e) => ({ ...e }))
+    nodes: graph.nodes.map((n) => {
+      const p = nextPos.get(n.id);
+      return p ? { ...n, x: p.x, y: p.y } : { ...n };
+    }),
+    edges: graph.edges.map((e) => ({ ...e, manualCurve: undefined, curveOffset: undefined }))
   };
 }
 
 export function computeFitView(
   nodes: SFGNode[],
   viewportW: number,
-  viewportH: number
+  viewportH: number,
+  extraPoints: Point[] = []
 ): { panX: number; panY: number; zoom: number } {
   if (nodes.length === 0 || viewportW <= 0 || viewportH <= 0) {
     return { panX: 0, panY: 0, zoom: 1 };
@@ -231,17 +287,25 @@ export function computeFitView(
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
+
   for (const n of nodes) {
     minX = Math.min(minX, n.x);
     maxX = Math.max(maxX, n.x);
     minY = Math.min(minY, n.y);
     maxY = Math.max(maxY, n.y);
   }
-  const padX = 110;
-  const padY = 140;
+  for (const p of extraPoints) {
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y);
+    maxY = Math.max(maxY, p.y);
+  }
+
+  const padX = 95;
+  const padY = 95;
   const contentW = Math.max(240, maxX - minX + padX * 2);
   const contentH = Math.max(220, maxY - minY + padY * 2);
-  const zoom = Math.max(0.45, Math.min(1.35, Math.min(viewportW / contentW, viewportH / contentH)));
+  const zoom = Math.max(0.38, Math.min(1.25, Math.min(viewportW / contentW, viewportH / contentH)));
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   return {

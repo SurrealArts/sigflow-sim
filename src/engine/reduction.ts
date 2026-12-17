@@ -19,7 +19,7 @@ import {
   ratZero,
   wrapLatexForMul
 } from './cas';
-import { assignCleanCurveOffsets, cloneGraph, normalizeInputForSolving, validateGraph } from './normalize';
+import { cloneGraph, normalizeInputForSolving, validateGraph } from './normalize';
 
 interface InternalEdge {
   id: string;
@@ -37,17 +37,16 @@ interface InternalState {
   nextEdgeSeq: number;
 }
 
-function toSFGGraph(state: InternalState, cleanCurves = true): SFGGraph {
+function toSFGGraph(state: InternalState): SFGGraph {
   const rawEdges: SFGEdge[] = state.edges.map((e) => ({
     id: e.id,
     source: e.source,
     target: e.target,
-    gain: ratToText(e.expr),
-    curveOffset: e.curveOffset
+    gain: ratToText(e.expr)
   }));
   return {
     nodes: state.nodes.map((n) => ({ ...n })),
-    edges: cleanCurves ? assignCleanCurveOffsets(rawEdges) : rawEdges
+    edges: rawEdges
   };
 }
 
@@ -158,7 +157,7 @@ export function solveByReduction(inputGraph: SFGGraph): ReductionResult {
       state.edges.length <= 1;
     if (isReduced) break;
 
-    const graphBefore = toSFGGraph(state, iter > 0 || norm.didNormalize);
+    const graphBefore = toSFGGraph(state);
 
     // Rule 1: Parallel Branches Axiom (same source & target with >= 2 edges)
     const parallelGroup = findParallelGroup(state);

@@ -1,4 +1,5 @@
 export type NodeRole = 'input' | 'output' | 'internal';
+export type DiagramViewMode = 'block' | 'sfg';
 
 export interface SFGNode {
   id: string;
@@ -7,6 +8,8 @@ export interface SFGNode {
   y: number;
   role: NodeRole;
   synthetic?: boolean;
+  /** When true, node stays aligned to the horizontal linear spine in physics & auto-layout. */
+  linear?: boolean;
 }
 
 export interface SFGEdge {
@@ -14,8 +17,10 @@ export interface SFGEdge {
   source: string;
   target: string;
   gain: string;
-  /** Perpendicular curve offset in px (or loop angle in degrees / offset for self-loops). */
+  /** Perpendicular curve offset in px (or loop tilt for self-loops). */
   curveOffset?: number;
+  /** True when user manually adjusted curveOffset; otherwise reactive router chooses clearance. */
+  manualCurve?: boolean;
 }
 
 export interface SFGGraph {
