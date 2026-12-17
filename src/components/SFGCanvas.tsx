@@ -163,6 +163,10 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState({ panX: 40, panY: 20, zoom: 1 });
   const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
+  const [hoverConnectTarget, setHoverConnectTarget] = useState<{
+    nodeId: string;
+    edgeId?: string;
+  } | null>(null);
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
@@ -257,6 +261,13 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
         modifier: SelectionModifier;
         baseSelection: SelectionSet;
         moved: boolean;
+      }
+    | {
+        type: 'connect';
+        sourceId: string;
+        startClientX: number;
+        startClientY: number;
+        dragged: boolean;
       }
     | {
         type: 'node';
@@ -395,6 +406,8 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   useEffect(() => {
     if (!editable || mode !== 'add-edge') {
       setPendingSourceId(null);
+      setHoverConnectTarget(null);
+      setCursorWorld(null);
     }
   }, [editable, mode]);
 
@@ -524,6 +537,68 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     setInlineEdit(null);
   };
 
+  const findConnectTargetAt = useCallback(
+    (
+      wx: number,
+      wy: number,
+      sourceId: string,
+      excludeSelf: boolean
+    ): { nodeId: string; edgeId?: string } | null => {
+      const snapR = 34 * Math.max(0.85, componentScale);
+      let bestNode: SFGNode | null = null;
+      let bestDist = snapR;
+
+      for (const n of liveNodesRef.current) {
+        if (excludeSelf && n.id === sourceId) continue;
+        const d = Math.hypot(wx - n.x, wy - n.y);
+        if (d <= bestDist) {
+          bestDist = d;
+          bestNode = n;
+        }
+      }
+      if (bestNode) {
+        return { nodeId: bestNode.id };
+      }
+
+      if (viewMode === 'block') {
+        for (const r of routedEdges) {
+          if (r.isUnityWire || r.boxWidth <= 0) continue;
+          const halfW = r.boxWidth / 2 + 12;
+          const halfH = r.boxHeight / 2 + 12;
+          if (
+            Math.abs(wx - r.anchorPos.x) <= halfW &&
+            Math.abs(wy - r.anchorPos.y) <= halfH
+          ) {
+            const targetId =
+              r.edge.source === sourceId ? r.edge.target : r.edge.source;
+            if (!excludeSelf || targetId !== sourceId) {
+              return { nodeId: targetId, edgeId: r.edge.id };
+            }
+          }
+        }
+      }
+
+      return null;
+    },
+    [componentScale, routedEdges, viewMode]
+  );
+
+  const finishConnection = useCallback(
+    (sourceId: string, targetId: string) => {
+      const createdId = onAddEdge(sourceId, targetId);
+      setPendingSourceId(null);
+      setHoverConnectTarget(null);
+      setCursorWorld(null);
+      if (createdId) {
+        onSelectionChange({ nodeIds: new Set(), edgeIds: new Set([createdId]) });
+        if (viewMode === 'sfg') {
+          setInlineEdit({ edgeId: createdId, value: '1' });
+        }
+      }
+    },
+    [onAddEdge, onSelectionChange, viewMode]
+  );
+
   const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.pointerType === 'touch') {
       activeTouchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -581,6 +656,15 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       return;
     }
 
+    if (editable && mode === 'add-edge' && e.button === 0 && e.target === svgRef.current) {
+      if (pendingSourceId) {
+        setPendingSourceId(null);
+        setHoverConnectTarget(null);
+        setCursorWorld(null);
+      }
+      return;
+    }
+
     if (editable && (mode === 'add-node' || mode === 'add-sum') && e.button === 0 && e.target === svgRef.current) {
       const pt = toWorld(e.clientX, e.clientY);
       onAddAtCanvas(Math.round(pt.x), Math.round(pt.y));
@@ -631,14 +715,18 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     if (mode === 'add-edge') {
       if (!pendingSourceId) {
         setPendingSourceId(node.id);
+        setHoverConnectTarget(null);
         setCursorWorld({ x: node.x, y: node.y });
+        dragRef.current = {
+          type: 'connect',
+          sourceId: node.id,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          dragged: false
+        };
+        svgRef.current?.setPointerCapture(e.pointerId);
       } else {
-        const createdId = onAddEdge(pendingSourceId, node.id);
-        setPendingSourceId(null);
-        if (createdId) {
-          onSelectionChange({ nodeIds: new Set(), edgeIds: new Set([createdId]) });
-          setInlineEdit({ edgeId: createdId, value: viewMode === 'block' ? 'G1' : '1' });
-        }
+        finishConnection(pendingSourceId, node.id);
       }
       return;
     }
@@ -704,6 +792,9 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     if (editable && mode === 'add-node') {
       const pt = toWorld(e.clientX, e.clientY);
       onSplitEdge(edge.id, Math.round(pt.x), Math.round(pt.y));
+      return;
+    }
+    if (editable && mode === 'add-edge') {
       return;
     }
     const mod = getModifier(e);
@@ -801,11 +892,22 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     }
 
     const pt = toWorld(e.clientX, e.clientY);
-    if (pendingSourceId) {
+    const drag = dragRef.current;
+
+    if (drag?.type === 'connect') {
+      if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 10) {
+        drag.dragged = true;
+      }
       setCursorWorld(pt);
+      setHoverConnectTarget(findConnectTargetAt(pt.x, pt.y, drag.sourceId, drag.dragged));
+      return;
     }
 
-    const drag = dragRef.current;
+    if (pendingSourceId) {
+      setCursorWorld(pt);
+      setHoverConnectTarget(findConnectTargetAt(pt.x, pt.y, pendingSourceId, false));
+    }
+
     if (!drag) return;
 
     if (drag.type === 'pan') {
@@ -919,7 +1021,19 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       svgRef.current.releasePointerCapture(e.pointerId);
     }
 
-    if (drag.type === 'marquee') {
+    if (drag.type === 'connect') {
+      if (drag.dragged) {
+        const pt = toWorld(e.clientX, e.clientY);
+        const hit = findConnectTargetAt(pt.x, pt.y, drag.sourceId, true);
+        if (hit) {
+          finishConnection(drag.sourceId, hit.nodeId);
+        } else {
+          setPendingSourceId(null);
+          setHoverConnectTarget(null);
+          setCursorWorld(null);
+        }
+      }
+    } else if (drag.type === 'marquee') {
       setMarqueeRect(null);
       if (!drag.moved && drag.modifier === 'replace') {
         onSelectionChange(emptySelection());
@@ -1069,6 +1183,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
   }, [liveNodes]);
 
   const pendingSource = pendingSourceId ? nodeMap.get(pendingSourceId) : null;
+  const hoverTargetNode = hoverConnectTarget ? nodeMap.get(hoverConnectTarget.nodeId) ?? null : null;
   const totalSelected = selectedNodeIds.size + selectedEdgeIds.size;
   const singleNodeId =
     selectedNodeIds.size === 1 && selectedEdgeIds.size === 0
@@ -1091,7 +1206,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
       id="sfg-canvas"
       ref={containerRef}
       style={{ '--overlay-scale': overlayScale.toFixed(3) } as React.CSSProperties}
-      className={`sfg-viewport ${editable && mode === 'add-node' ? 'mode-add-node' : ''} ${editable && mode === 'add-sum' ? 'mode-add-sum' : ''} ${mode === 'pan' || spacePanning ? 'mode-pan' : ''} ${isPanning ? 'mode-panning' : ''}`}
+      className={`sfg-viewport ${editable && mode === 'add-node' ? 'mode-add-node' : ''} ${editable && mode === 'add-sum' ? 'mode-add-sum' : ''} ${editable && mode === 'add-edge' ? 'mode-connect' : ''} ${mode === 'pan' || spacePanning ? 'mode-pan' : ''} ${isPanning ? 'mode-panning' : ''}`}
     >
       {/* Top Canvas HUD */}
       <div className="canvas-hud-top">
@@ -1192,12 +1307,16 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
           <div className="canvas-hud-banner">
             <span className="badge badge-axiom">Connecting</span>
             <span>
-              From <strong>{pendingSource.label}</strong> — tap target node (or same node for self-loop)
+              From <strong>{pendingSource.label}</strong> — drop or tap any node / block (click empty space to cancel)
             </span>
             <button
               type="button"
               className="btn"
-              onClick={() => setPendingSourceId(null)}
+              onClick={() => {
+                setPendingSourceId(null);
+                setHoverConnectTarget(null);
+                setCursorWorld(null);
+              }}
             >
               <X size={14} aria-hidden="true" />
               <span>Cancel</span>
@@ -1273,39 +1392,69 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
           })}
 
           {/* Live branch preview while connecting */}
-          {pendingSource && cursorWorld && (
-            <line
-              x1={pendingSource.x}
-              y1={pendingSource.y}
-              x2={cursorWorld.x}
-              y2={cursorWorld.y}
-              stroke="var(--accent)"
-              strokeWidth={2}
-              strokeDasharray="6 4"
-              pointerEvents="none"
-            />
-          )}
+          {pendingSource && (hoverTargetNode || cursorWorld) && (() => {
+            const rawEnd = hoverTargetNode
+              ? { x: hoverTargetNode.x, y: hoverTargetNode.y }
+              : cursorWorld!;
+            const dx = rawEnd.x - pendingSource.x;
+            const dy = rawEnd.y - pendingSource.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+            const back = hoverTargetNode ? Math.min(dist * 0.4, 22 * componentScale) : 7 * componentScale;
+            const tipX = rawEnd.x - (dx / dist) * back;
+            const tipY = rawEnd.y - (dy / dist) * back;
+            return (
+              <g pointerEvents="none">
+                {hoverTargetNode && (
+                  <circle
+                    cx={hoverTargetNode.x}
+                    cy={hoverTargetNode.y}
+                    r={24 * componentScale}
+                    className="sfg-connect-target-ring"
+                  />
+                )}
+                <line
+                  x1={pendingSource.x}
+                  y1={pendingSource.y}
+                  x2={tipX}
+                  y2={tipY}
+                  stroke={hoverTargetNode ? 'var(--input-color)' : 'var(--accent)'}
+                  strokeWidth={2.2}
+                  strokeDasharray="6 4"
+                />
+                {dist > 14 && (
+                  <polygon
+                    points="-7,-4.5 7,0 -7,4.5"
+                    transform={`translate(${tipX.toFixed(2)}, ${tipY.toFixed(2)}) rotate(${angle.toFixed(2)}) scale(${componentScale.toFixed(3)})`}
+                    fill={hoverTargetNode ? 'var(--input-color)' : 'var(--accent)'}
+                  />
+                )}
+              </g>
+            );
+          })()}
 
           {/* Curve drag handle on selected edge */}
-          {editable && selectedRouted && (
-            <circle
-              cx={
-                selectedRouted.geom.isSelfLoop
-                  ? selectedRouted.geom.controlPoint.x
-                  : selectedRouted.geom.arrowPoint.x
-              }
-              cy={
-                selectedRouted.geom.isSelfLoop
-                  ? selectedRouted.geom.controlPoint.y
-                  : selectedRouted.geom.arrowPoint.y
-              }
-              r={7}
-              className="sfg-curve-handle"
-              onPointerDown={(e) => startCurveDrag(e, selectedRouted.edge, selectedRouted.effectiveCurve)}
-            >
-              <title>Drag to curve branch</title>
-            </circle>
-          )}
+          {editable &&
+            selectedRouted &&
+            (viewMode === 'sfg' || selectedRouted.isUnityWire || selectedRouted.geom.isSelfLoop) && (
+              <circle
+                cx={
+                  selectedRouted.geom.isSelfLoop
+                    ? selectedRouted.geom.controlPoint.x
+                    : selectedRouted.anchorPos.x
+                }
+                cy={
+                  selectedRouted.geom.isSelfLoop
+                    ? selectedRouted.geom.controlPoint.y
+                    : selectedRouted.anchorPos.y
+                }
+                r={7}
+                className="sfg-curve-handle"
+                onPointerDown={(e) => startCurveDrag(e, selectedRouted.edge, selectedRouted.effectiveCurve)}
+              >
+                <title>Drag to curve branch</title>
+              </circle>
+            )}
 
           {/* Nodes */}
           {liveNodes.map((node) => {
@@ -1456,6 +1605,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
           const sx = view.panX + anchorPos.x * view.zoom;
           const sy = view.panY + anchorPos.y * view.zoom;
           const isSel = editable && selectedEdgeIds.has(edge.id);
+          const isConnectTarget = hoverConnectTarget?.edgeId === edge.id;
           const hl = getEdgeHighlightClass(edge.id);
 
           const baseCls = viewMode === 'block' ? 'sfg-block-box' : 'sfg-gain-pill';
@@ -1463,6 +1613,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
             baseCls,
             hasFraction ? 'has-fraction' : '',
             isSel ? 'selected' : '',
+            isConnectTarget ? 'connect-target' : '',
             hl.cls,
             hl.dimmed ? 'dimmed' : ''
           ]
@@ -1481,13 +1632,38 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
               className={cls}
               title={
                 editable
-                  ? viewMode === 'block'
-                    ? 'Click to select · Shift add · Ctrl toggle · Drag to bend · Double-click to edit block'
-                    : 'Click to select · Shift add · Ctrl toggle · Double-click to edit gain'
+                  ? mode === 'add-edge'
+                    ? 'Drag from output or click to connect into this block'
+                    : viewMode === 'block'
+                      ? 'Click to select · Shift add · Ctrl toggle · Drag to bend · Double-click to edit block'
+                      : 'Click to select · Shift add · Ctrl toggle · Double-click to edit gain'
                   : `Gain: ${edge.gain}`
               }
               onPointerDown={(e) => {
                 if (e.button === 1 || e.button === 2 || spacePanning || mode === 'pan') return;
+                if (editable && mode === 'add-edge' && e.button === 0) {
+                  e.stopPropagation();
+                  suppressNextOverlayClickRef.current = true;
+                  if (pendingSourceId) {
+                    const targetId =
+                      edge.source === pendingSourceId ? edge.target : edge.source;
+                    finishConnection(pendingSourceId, targetId);
+                  } else {
+                    const tgtNode = nodeMap.get(edge.target);
+                    setPendingSourceId(edge.target);
+                    setHoverConnectTarget(null);
+                    if (tgtNode) setCursorWorld({ x: tgtNode.x, y: tgtNode.y });
+                    dragRef.current = {
+                      type: 'connect',
+                      sourceId: edge.target,
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      dragged: false
+                    };
+                    svgRef.current?.setPointerCapture(e.pointerId);
+                  }
+                  return;
+                }
                 if (editable && mode === 'select' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
                   if (selectedEdgeIds.has(edge.id) && totalSelected > 1) {
                     startMultiDragFromEdge(e, edge.id);
@@ -1502,7 +1678,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                   suppressNextOverlayClickRef.current = false;
                   return;
                 }
-                if (spacePanning || mode === 'pan') return;
+                if (spacePanning || mode === 'pan' || (editable && mode === 'add-edge')) return;
                 if (editable && mode === 'delete') {
                   onDeleteEdge(edge.id);
                   return;
@@ -1793,7 +1969,9 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
           <div className="canvas-hint-chip">
             {editable
-              ? 'Drag empty space to box-select · Shift add · Ctrl toggle · Space/Middle-drag to pan'
+              ? mode === 'add-edge'
+                ? 'Connect mode · Drag (or click) from any node or block to another to draw an arrow · Esc to exit'
+                : 'Drag empty space to box-select · Shift add · Ctrl toggle · Space/Middle-drag to pan'
               : 'Solver preview mode · Switch to Inspector tab to edit'}
           </div>
         </div>

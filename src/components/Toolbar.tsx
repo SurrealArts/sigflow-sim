@@ -257,8 +257,8 @@ export function Toolbar({
               type="button"
               className="btn"
               aria-pressed={mode === 'add-edge'}
-              aria-label="Add branch or block (B)"
-              title="Connect Branch / Block (B)"
+              aria-label="Connect arrow or wire (B)"
+              title="Connect Arrow / Wire (B) — Drag or click source → target"
               onClick={() => onModeChange('add-edge')}
             >
               <GitBranchPlus size={15} aria-hidden="true" />

@@ -466,12 +466,16 @@ export default function App() {
       id,
       source: sourceId,
       target: targetId,
-      gain: viewMode === 'block' ? 'G1' : '1'
+      gain: '1'
     };
     const next = { ...graph, edges: [...graph.edges, nextEdge] };
     commitGraph(next);
     selectOnlyEdge(id);
-    setStatusMessage('Added branch');
+    setStatusMessage(
+      viewMode === 'block'
+        ? 'Connected signal arrow (double-click to add gain block)'
+        : 'Added branch'
+    );
     return id;
   };
 

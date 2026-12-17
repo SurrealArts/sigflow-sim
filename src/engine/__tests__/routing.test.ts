@@ -193,4 +193,31 @@ describe('Square Block Diagram & Curved SFG Routing', () => {
     expect(fbBlock.signAtTarget).toBe('-');
     expect(fbBlock.displayLatex).toBe('H_{1}');
   });
+
+  it('keeps a sole input -> summing wire as a plain arrow while showing sole R -> Y gain box', () => {
+    const toSum = routeGraphEdges(
+      {
+        nodes: [
+          { id: 'nR', label: 'R', x: 80, y: 260, role: 'input', linear: true },
+          { id: 'n1', label: 'X1', x: 240, y: 260, role: 'internal', linear: true, nodeKind: 'summing' }
+        ],
+        edges: [{ id: 'e1', source: 'nR', target: 'n1', gain: '1' }]
+      },
+      'block'
+    );
+    expect(toSum.routedEdges[0].isUnityWire).toBe(true);
+    expect(toSum.routedEdges[0].signAtTarget).toBe('+');
+
+    const soleTerminal = routeGraphEdges(
+      {
+        nodes: [
+          { id: 'nR', label: 'R', x: 80, y: 260, role: 'input', linear: true },
+          { id: 'nY', label: 'Y', x: 320, y: 260, role: 'output', linear: true }
+        ],
+        edges: [{ id: 'e1', source: 'nR', target: 'nY', gain: '1' }]
+      },
+      'block'
+    );
+    expect(soleTerminal.routedEdges[0].isUnityWire).toBe(false);
+  });
 });

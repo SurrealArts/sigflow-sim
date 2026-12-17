@@ -1059,7 +1059,6 @@ export function routeGraphEdges(
   const placedBoxes: PlacedBox[] = [];
   const placedSegments: PlacedSegment[] = [];
   const usedFaceSlots = new Map<string, Set<number>>();
-  const isSoleEdge = graph.edges.length === 1;
 
   const ordered = [...graph.edges].sort((a, b) => {
     const sa = nodeMap.get(a.source);
@@ -1085,7 +1084,12 @@ export function routeGraphEdges(
 
     const tgtInfo = nodeTopology.get(tgt.id);
     const targetIsSumming = tgtInfo?.blockVisual === 'summing';
-    const gainInfo = analyzeEdgeGainDisplay(edge, targetIsSumming, viewMode, isSoleEdge);
+    const isSoleTerminalEdge =
+      graph.edges.length === 1 &&
+      src.role === 'input' &&
+      tgt.role === 'output' &&
+      !targetIsSumming;
+    const gainInfo = analyzeEdgeGainDisplay(edge, targetIsSumming, viewMode, isSoleTerminalEdge);
     const box = estimateLabelBox(
       edge.gain,
       gainInfo.displayLatex,
