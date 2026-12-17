@@ -171,8 +171,8 @@ export function stepPhysics(
     const dx = bB.x - bA.x;
     const targetDx = config.restLength;
     const diff = dx - targetDx;
-    const kOrder = dx < config.minLinearDx ? 0.16 : 0.04;
-    const fx = diff * kOrder;
+    const kOrder = dx < config.minLinearDx ? 0.14 : 0.04;
+    const fx = Math.max(-14, Math.min(14, diff * kOrder));
     forces.get(nA.id)!.fx += fx;
     forces.get(nB.id)!.fx -= fx;
   }
@@ -189,8 +189,8 @@ export function stepPhysics(
       let dy = bB.y - bA.y;
       let dist = Math.hypot(dx, dy);
       if (dist < 1) {
-        dx = 0;
-        dy = j % 2 === 0 ? 1 : -1;
+        dx = j % 2 === 0 ? 1 : -1;
+        dy = 0;
         dist = 1;
       }
       if (dist < repelRadius) {

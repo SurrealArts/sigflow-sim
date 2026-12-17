@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   Plus,
   RotateCcw,
   Route,
+  SquarePlus,
   Trash2,
   Unlock,
   X
@@ -69,11 +71,14 @@ interface SFGCanvasProps {
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
   onCommitNodesMove: (nodes: SFGNode[]) => void;
-  onAddNode: (x: number, y: number) => void;
+  onAddAtCanvas: (x: number, y: number) => void;
   onSplitEdge: (edgeId: string, x: number, y: number) => void;
   onAddEdge: (sourceId: string, targetId: string) => string | null;
   onUpdateEdgeGain: (edgeId: string, gain: string) => void;
   onFlipEdgeSign: (edgeId: string) => void;
+  onToggleWireOrBlock: (edgeId: string) => void;
+  onExpandNodeToBlock: (nodeId: string) => void;
+  onLoadStarterExample: () => void;
   onResetEdgeAutoRoute: (edgeId: string) => void;
   onUpdateEdgeCurveLive: (edgeId: string, curveOffset: number) => void;
   onCommitEdgeCurve: (edgeId: string, curveOffset: number) => void;
@@ -107,11 +112,14 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
     onSelectNode,
     onSelectEdge,
     onCommitNodesMove,
-    onAddNode,
+    onAddAtCanvas,
     onSplitEdge,
     onAddEdge,
     onUpdateEdgeGain,
     onFlipEdgeSign,
+    onToggleWireOrBlock,
+    onExpandNodeToBlock,
+    onLoadStarterExample,
     onResetEdgeAutoRoute,
     onUpdateEdgeCurveLive,
     onCommitEdgeCurve,
@@ -465,7 +473,7 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
 
     if (editable && mode === 'add-node' && e.button === 0 && e.target === svgRef.current) {
       const pt = toWorld(e.clientX, e.clientY);
-      onAddNode(Math.round(pt.x), Math.round(pt.y));
+      onAddAtCanvas(Math.round(pt.x), Math.round(pt.y));
     }
   };
 
@@ -1241,6 +1249,39 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
         )}
       </div>
 
+      {/* Empty Canvas Starter Overlay */}
+      {editable && liveNodes.length === 0 && (
+        <div className="empty-canvas-overlay">
+          <div className="empty-canvas-card">
+            <h2>Blank Diagram</h2>
+            <p>
+              {viewMode === 'block'
+                ? 'Choose the Block tool (N) and click anywhere to spawn a transfer-function block, or start below:'
+                : 'Choose the Node tool (N) and click anywhere to place signal nodes, or start below:'}
+            </p>
+            <div className="empty-canvas-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const center = toWorld(
+                    (containerRef.current?.getBoundingClientRect().left ?? 0) + viewportSize.w / 2,
+                    (containerRef.current?.getBoundingClientRect().top ?? 0) + viewportSize.h / 2
+                  );
+                  onAddAtCanvas(Math.round(center.x || 340), Math.round(center.y || 260));
+                }}
+              >
+                <SquarePlus size={15} aria-hidden="true" />
+                <span>{viewMode === 'block' ? 'Spawn Block (R → G1 → Y)' : 'Add Input Node (R)'}</span>
+              </button>
+              <button type="button" className="btn" onClick={onLoadStarterExample}>
+                Load Canonical Example
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Bottom Canvas HUD */}
       <div className="canvas-hud-bottom">
         <div className="canvas-bottom-left">
@@ -1262,6 +1303,17 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                     )}
                     <span>{selectedNode.linear !== false ? 'Linear: On' : 'Linear: Free'}</span>
                   </button>
+                  {viewMode === 'block' && (
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Expand node into a [G] block"
+                      onClick={() => onExpandNodeToBlock(selectedNode.id)}
+                    >
+                      <SquarePlus size={13} aria-hidden="true" />
+                      <span>→ Block</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-danger btn-icon"
@@ -1295,6 +1347,17 @@ export const SFGCanvas = forwardRef<SFGCanvasHandle, SFGCanvasProps>(function SF
                   >
                     <span>± Sign</span>
                   </button>
+                  {viewMode === 'block' && (
+                    <button
+                      type="button"
+                      className="btn"
+                      title="Swap between Block [G] and Unity Wire (1)"
+                      onClick={() => onToggleWireOrBlock(selectedRouted.edge.id)}
+                    >
+                      <ArrowLeftRight size={13} aria-hidden="true" />
+                      <span>{selectedRouted.isUnityWire ? '→ Block' : '→ Wire'}</span>
+                    </button>
+                  )}
                   {selectedRouted.edge.manualCurve && (
                     <button
                       type="button"

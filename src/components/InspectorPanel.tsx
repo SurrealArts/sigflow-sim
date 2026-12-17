@@ -1,4 +1,15 @@
-import { ArrowLeftRight, Lock, Route, Sparkles, Trash2, Unlock } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  FilePlus2,
+  Lock,
+  Merge,
+  PlusCircle,
+  Route,
+  Sparkles,
+  SquarePlus,
+  Trash2,
+  Unlock
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { validateGainExpr } from '../engine/cas';
 import type { DiagramViewMode, NodeRole, SFGEdge, SFGGraph, SFGNode } from '../types/graph';
@@ -11,7 +22,12 @@ interface InspectorPanelProps {
   selectedEdge: SFGEdge | null;
   onUpdateNode: (nodeId: string, patch: Partial<Pick<SFGNode, 'label' | 'role' | 'linear'>>) => void;
   onDeleteNode: (nodeId: string) => void;
+  onExpandNodeToBlock: (nodeId: string) => void;
+  onSwapInputOutput: () => void;
   onUpdateEdgeGain: (edgeId: string, gain: string) => void;
+  onRewireEdge: (edgeId: string, source: string, target: string) => void;
+  onToggleWireOrBlock: (edgeId: string) => void;
+  onCollapseBlockToNode: (edgeId: string) => void;
   onFlipEdgeSign: (edgeId: string) => void;
   onUpdateEdgeCurve: (edgeId: string, curveOffset: number) => void;
   onResetEdgeAutoRoute: (edgeId: string) => void;
@@ -19,7 +35,9 @@ interface InspectorPanelProps {
   onAutoDetectSpine: () => void;
   onReverseEdge: (edgeId: string) => void;
   onDeleteEdge: (edgeId: string) => void;
-  onClearGraph: () => void;
+  onQuickSpawnBlock: () => void;
+  onQuickSpawnNode: () => void;
+  onNewBlank: () => void;
 }
 
 const QUICK_GAINS = ['1', '-1', 'G1', 'G2', '-H1', '-H2', '1/s', 'K/(s+a)'];
@@ -31,7 +49,12 @@ export function InspectorPanel({
   selectedEdge,
   onUpdateNode,
   onDeleteNode,
+  onExpandNodeToBlock,
+  onSwapInputOutput,
   onUpdateEdgeGain,
+  onRewireEdge,
+  onToggleWireOrBlock,
+  onCollapseBlockToNode,
   onFlipEdgeSign,
   onUpdateEdgeCurve,
   onResetEdgeAutoRoute,
@@ -39,13 +62,18 @@ export function InspectorPanel({
   onAutoDetectSpine,
   onReverseEdge,
   onDeleteEdge,
-  onClearGraph
+  onQuickSpawnBlock,
+  onQuickSpawnNode,
+  onNewBlank
 }: InspectorPanelProps) {
   const [gainDraft, setGainDraft] = useState(selectedEdge?.gain ?? '');
 
   useEffect(() => {
     setGainDraft(selectedEdge?.gain ?? '');
   }, [selectedEdge?.id, selectedEdge?.gain]);
+
+  const hasInput = graph.nodes.some((n) => n.role === 'input');
+  const hasOutput = graph.nodes.some((n) => n.role === 'output');
 
   if (selectedNode) {
     const inDeg = graph.edges.filter((e) => e.target === selectedNode.id).length;
@@ -56,7 +84,7 @@ export function InspectorPanel({
       <div className="panel-stack">
         <div className="card">
           <div className="card-header">
-            <h2 className="card-title">Node Properties</h2>
+            <h2 className="card-title">Node / Junction Properties</h2>
             <span className="badge badge-axiom">
               in: {inDeg} · out: {outDeg}
             </span>
@@ -121,6 +149,31 @@ export function InspectorPanel({
             </p>
           </div>
 
+          <div className="field-group">
+            <span className="field-label">Swap &amp; Convert</span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onExpandNodeToBlock(selectedNode.id)}
+              >
+                <SquarePlus size={14} aria-hidden="true" />
+                <span>Expand to Block [G]</span>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                aria-disabled={!hasInput || !hasOutput}
+                onClick={() => {
+                  if (hasInput && hasOutput) onSwapInputOutput();
+                }}
+              >
+                <ArrowLeftRight size={14} aria-hidden="true" />
+                <span>Swap IN ↔ OUT</span>
+              </button>
+            </div>
+          </div>
+
           <button
             type="button"
             className="btn btn-danger"
@@ -135,17 +188,28 @@ export function InspectorPanel({
   }
 
   if (selectedEdge) {
-    const srcLabel = graph.nodes.find((n) => n.id === selectedEdge.source)?.label ?? '?';
-    const tgtLabel = graph.nodes.find((n) => n.id === selectedEdge.target)?.label ?? '?';
+    const srcNode = graph.nodes.find((n) => n.id === selectedEdge.source);
+    const tgtNode = graph.nodes.find((n) => n.id === selectedEdge.target);
+    const srcLabel = srcNode?.label ?? '?';
+    const tgtLabel = tgtNode?.label ?? '?';
     const val = validateGainExpr(gainDraft);
     const preview = gainToLatex(gainDraft);
+    const isUnityWire = selectedEdge.gain.trim() === '1';
+    const canCollapse =
+      selectedEdge.source !== selectedEdge.target &&
+      srcNode &&
+      tgtNode &&
+      !(
+        (srcNode.role === 'input' && tgtNode.role === 'output') ||
+        (srcNode.role === 'output' && tgtNode.role === 'input')
+      );
 
     return (
       <div className="panel-stack">
         <div className="card">
           <div className="card-header">
             <h2 className="card-title">
-              {viewMode === 'block' ? 'Block' : 'Branch'}: {srcLabel} → {tgtLabel}
+              {viewMode === 'block' ? (isUnityWire ? 'Signal Wire' : 'Block') : 'Branch'}: {srcLabel} → {tgtLabel}
             </h2>
             <div style={{ display: 'flex', gap: 4 }}>
               <button
@@ -161,12 +225,79 @@ export function InspectorPanel({
                   type="button"
                   className="btn btn-icon"
                   onClick={() => onReverseEdge(selectedEdge.id)}
-                  aria-label="Reverse branch direction"
-                  title="Reverse branch direction"
+                  aria-label="Swap source and target direction"
+                  title="Swap source ↔ target"
                 >
                   <ArrowLeftRight size={14} aria-hidden="true" />
                 </button>
               )}
+            </div>
+          </div>
+
+          <div className="field-group">
+            <span className="field-label">Endpoints (From ⇄ To)</span>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 6, alignItems: 'center' }}>
+              <select
+                aria-label="Source node"
+                className="preset-select"
+                style={{ maxWidth: 'none' }}
+                value={selectedEdge.source}
+                onChange={(e) => onRewireEdge(selectedEdge.id, e.target.value, selectedEdge.target)}
+              >
+                {graph.nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.label} ({n.role})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="Swap endpoints"
+                title="Swap From ↔ To"
+                onClick={() => onReverseEdge(selectedEdge.id)}
+              >
+                <ArrowLeftRight size={14} aria-hidden="true" />
+              </button>
+              <select
+                aria-label="Target node"
+                className="preset-select"
+                style={{ maxWidth: 'none' }}
+                value={selectedEdge.target}
+                onChange={(e) => onRewireEdge(selectedEdge.id, selectedEdge.source, e.target.value)}
+              >
+                {graph.nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.label} ({n.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="field-group">
+            <span className="field-label">Swap &amp; Convert</span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onToggleWireOrBlock(selectedEdge.id)}
+              >
+                <ArrowLeftRight size={14} aria-hidden="true" />
+                <span>{isUnityWire ? 'Convert to Block [G]' : 'Convert to Wire (1)'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                aria-disabled={!canCollapse}
+                title={canCollapse ? 'Merge source and target into one node' : 'Cannot merge Input and Output directly'}
+                onClick={() => {
+                  if (canCollapse) onCollapseBlockToNode(selectedEdge.id);
+                }}
+              >
+                <Merge size={14} aria-hidden="true" />
+                <span>Collapse to Node</span>
+              </button>
             </div>
           </div>
 
@@ -292,6 +423,31 @@ export function InspectorPanel({
         </div>
 
         <div className="field-group" style={{ marginTop: 10 }}>
+          <span className="field-label">Create &amp; Swap</span>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="btn" onClick={onQuickSpawnBlock}>
+              <SquarePlus size={14} aria-hidden="true" />
+              <span>Spawn Block [G]</span>
+            </button>
+            <button type="button" className="btn" onClick={onQuickSpawnNode}>
+              <PlusCircle size={14} aria-hidden="true" />
+              <span>Add Node (X)</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              aria-disabled={!hasInput || !hasOutput}
+              onClick={() => {
+                if (hasInput && hasOutput) onSwapInputOutput();
+              }}
+            >
+              <ArrowLeftRight size={14} aria-hidden="true" />
+              <span>Swap IN ↔ OUT</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="field-group" style={{ marginTop: 10 }}>
           <span className="field-label">Smart Layout &amp; Routing</span>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button type="button" className="btn" onClick={onAutoDetectSpine}>
@@ -309,21 +465,21 @@ export function InspectorPanel({
           <span className="field-label">Quick Tips</span>
           <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--text-secondary)', fontSize: 12.5 }}>
             <li>
-              Tap <strong>Elastic</strong> in the toolbar for live spring physics; drag any node to
-              feel neighbor nodes respond while keeping linear nodes aligned.
+              In <strong>Block</strong> view, the <code>N</code> tool spawns <strong>Blocks [G]</strong>;
+              in <strong>SFG</strong> view, it spawns <strong>Nodes (X)</strong>. Click any wire to split it!
             </li>
             <li>
-              Press <code>N</code> (or tap <strong>Node</strong>) and tap any wire to split it and
-              insert a new block inline.
+              Tap <strong>Elastic</strong> in the toolbar for live spring physics; drag any node to
+              feel neighbor nodes respond while keeping linear nodes aligned.
             </li>
             <li>On mobile, pinch with 2 fingers to zoom &amp; pan the canvas.</li>
           </ul>
         </div>
 
-        <div style={{ marginTop: 10 }}>
-          <button type="button" className="btn btn-danger" onClick={onClearGraph}>
-            <Trash2 size={14} aria-hidden="true" />
-            <span>Reset to Minimal R → Y</span>
+        <div style={{ marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-danger" onClick={onNewBlank}>
+            <FilePlus2 size={14} aria-hidden="true" />
+            <span>New Blank Diagram</span>
           </button>
         </div>
       </div>

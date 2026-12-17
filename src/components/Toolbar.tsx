@@ -3,6 +3,7 @@ import {
   BookOpen,
   Box,
   Download,
+  FilePlus2,
   GitBranchPlus,
   LayoutGrid,
   Maximize2,
@@ -11,6 +12,7 @@ import {
   PlusCircle,
   Redo2,
   Share2,
+  SquarePlus,
   Sun,
   Trash2,
   Undo2,
@@ -31,6 +33,7 @@ interface ToolbarProps {
   presets: PresetDefinition[];
   activePresetId: string;
   onSelectPreset: (id: string) => void;
+  onNewBlank: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -56,6 +59,7 @@ export function Toolbar({
   presets,
   activePresetId,
   onSelectPreset,
+  onNewBlank,
   canUndo,
   canRedo,
   onUndo,
@@ -164,7 +168,7 @@ export function Toolbar({
             </button>
           </div>
 
-          <div role="group" aria-label="Presets" className="toolbar-group">
+          <div role="group" aria-label="Presets and new diagram" className="toolbar-group">
             <select
               aria-label="Load preset diagram"
               className="preset-select"
@@ -176,8 +180,19 @@ export function Toolbar({
                   {p.name}
                 </option>
               ))}
+              {activePresetId === 'blank' && <option value="blank">Blank Diagram</option>}
               {activePresetId === 'custom' && <option value="custom">Custom Diagram</option>}
             </select>
+            <button
+              type="button"
+              className="btn"
+              aria-label="New blank diagram"
+              title="New Blank Diagram"
+              onClick={onNewBlank}
+            >
+              <FilePlus2 size={15} aria-hidden="true" />
+              <span>New</span>
+            </button>
           </div>
 
           <span role="separator" aria-orientation="vertical" className="toolbar-sep" />
@@ -198,12 +213,16 @@ export function Toolbar({
               type="button"
               className="btn"
               aria-pressed={mode === 'add-node'}
-              aria-label="Add node or split wire (N)"
-              title="Add Node / Split Wire (N)"
+              aria-label={viewMode === 'block' ? 'Add block or split wire (N)' : 'Add node or split wire (N)'}
+              title={viewMode === 'block' ? 'Add Block [G] / Split Wire (N)' : 'Add Node X / Split Wire (N)'}
               onClick={() => onModeChange('add-node')}
             >
-              <PlusCircle size={15} aria-hidden="true" />
-              <span>Node</span>
+              {viewMode === 'block' ? (
+                <SquarePlus size={15} aria-hidden="true" />
+              ) : (
+                <PlusCircle size={15} aria-hidden="true" />
+              )}
+              <span>{viewMode === 'block' ? 'Block' : 'Node'}</span>
             </button>
             <button
               type="button"

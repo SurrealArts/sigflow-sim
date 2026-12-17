@@ -13,6 +13,16 @@ import { solveByReduction } from './engine/reduction';
 import { verifyEquivalence } from './engine/verify';
 import type { DiagramViewMode, SFGEdge, SFGGraph, SFGNode } from './types/graph';
 import { autoLayoutGraph, detectLinearSpine } from './utils/geometry';
+import {
+  collapseBlockToNode,
+  createBlankGraph,
+  expandNodeToBlock,
+  nextNodeLabel,
+  spawnBlockOnCanvas,
+  spawnNodeOnCanvas,
+  swapInputOutputRoles,
+  toggleEdgeWireOrBlock
+} from './utils/graphOps';
 import { routeGraphEdges } from './utils/routing';
 
 type ActiveTab = 'edit' | 'reduction' | 'mason';
@@ -182,9 +192,10 @@ export default function App() {
   const undo = useCallback(() => {
     if (!canUndo) return;
     const nextIdx = historyIdx - 1;
+    const prevSnap = cloneGraph(history[nextIdx]);
     setHistoryIdx(nextIdx);
-    setGraph(cloneGraph(history[nextIdx]));
-    setActivePresetId('custom');
+    setGraph(prevSnap);
+    setActivePresetId(prevSnap.nodes.length === 0 ? 'blank' : 'custom');
     setStatusMessage('Undid last change');
   }, [canUndo, history, historyIdx]);
 
@@ -295,20 +306,80 @@ export default function App() {
     window.requestAnimationFrame(() => canvasRef.current?.fitView());
   };
 
-  const handleAddNode = (x: number, y: number) => {
-    const existingLabels = new Set(graph.nodes.map((n) => n.label));
-    let nIdx = 1;
-    while (existingLabels.has(`X${nIdx}`)) nIdx++;
-    const id = `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const hasInput = graph.nodes.some((n) => n.role === 'input');
-    const hasOutput = graph.nodes.some((n) => n.role === 'output');
-    const role = !hasInput ? 'input' : !hasOutput ? 'output' : 'internal';
-    const nextNode: SFGNode = { id, label: `X${nIdx}`, x, y, role, linear: false };
-    const next = { ...graph, nodes: [...graph.nodes, nextNode] };
-    commitGraph(next);
-    setSelectedNodeId(id);
+  const handleNewBlank = () => {
+    const blank = createBlankGraph();
+    commitGraph(blank, 'blank');
+    setSelectedNodeId(null);
     setSelectedEdgeId(null);
-    setStatusMessage(`Added node ${nextNode.label}`);
+    setReductionStepIdx(0);
+    setReductionPhase('after');
+    setReductionPlaying(false);
+    setMasonSelection({ kind: 'all' });
+    setActiveTab('edit');
+    setStatusMessage('Created new blank diagram');
+  };
+
+  const handleSpawnNodeAt = (x: number, y: number) => {
+    const res = spawnNodeOnCanvas(graph, x, y);
+    commitGraph(res.graph);
+    setSelectedNodeId(res.createdNodeId);
+    setSelectedEdgeId(null);
+    setStatusMessage(`Added node ${res.label}`);
+  };
+
+  const handleSpawnBlockAt = (x: number, y: number) => {
+    const res = spawnBlockOnCanvas(graph, x, y);
+    commitGraph(res.graph);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(res.createdEdgeId);
+    setStatusMessage(`Spawned block ${res.gain}`);
+  };
+
+  const handleAddAtCanvas = (x: number, y: number) => {
+    if (viewMode === 'block') {
+      handleSpawnBlockAt(x, y);
+    } else {
+      handleSpawnNodeAt(x, y);
+    }
+  };
+
+  const handleExpandNodeToBlock = (nodeId: string) => {
+    const res = expandNodeToBlock(graph, nodeId);
+    if (!res) return;
+    commitGraph(res.graph);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(res.createdEdgeId);
+    setStatusMessage(`Expanded node into block ${res.gain}`);
+  };
+
+  const handleCollapseBlockToNode = (edgeId: string) => {
+    const res = collapseBlockToNode(graph, edgeId);
+    if (!res) return;
+    commitGraph(res.graph);
+    setSelectedEdgeId(null);
+    setSelectedNodeId(res.survivingNodeId);
+    setStatusMessage('Collapsed block into node');
+  };
+
+  const handleToggleWireOrBlock = (edgeId: string) => {
+    const res = toggleEdgeWireOrBlock(graph, edgeId);
+    if (!res) return;
+    commitGraph(res.graph);
+    setStatusMessage(res.nextGain === '1' ? 'Converted block to unity wire' : `Converted wire to block ${res.nextGain}`);
+  };
+
+  const handleSwapInputOutput = () => {
+    const swapped = swapInputOutputRoles(graph);
+    commitGraph(swapped);
+    setStatusMessage('Swapped Input ↔ Output terminals');
+  };
+
+  const handleRewireEdge = (edgeId: string, source: string, target: string) => {
+    const nextEdges = graph.edges.map((e) =>
+      e.id === edgeId ? { ...e, source, target, manualCurve: undefined, curveOffset: undefined } : e
+    );
+    commitGraph({ ...graph, edges: nextEdges });
+    setStatusMessage('Updated branch endpoints');
   };
 
   const handleSplitEdge = (edgeId: string, x: number, y: number) => {
@@ -316,16 +387,14 @@ export default function App() {
     if (!edge) return;
     const src = graph.nodes.find((n) => n.id === edge.source);
     const tgt = graph.nodes.find((n) => n.id === edge.target);
-    const existingLabels = new Set(graph.nodes.map((n) => n.label));
-    let nIdx = 1;
-    while (existingLabels.has(`X${nIdx}`)) nIdx++;
+    const newLabel = nextNodeLabel(graph.nodes);
 
     const newNodeId = `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const bothLinear = src && tgt && src.linear !== false && tgt.linear !== false;
     const nodeY = bothLinear ? Math.round((src.y + tgt.y) / 2) : y;
     const newNode: SFGNode = {
       id: newNodeId,
-      label: `X${nIdx}`,
+      label: newLabel,
       x,
       y: nodeY,
       role: 'internal',
@@ -342,7 +411,7 @@ export default function App() {
       id: `e_${Date.now().toString(36)}_b`,
       source: newNodeId,
       target: edge.target,
-      gain: viewMode === 'block' ? `G${nIdx}` : '1'
+      gain: viewMode === 'block' ? nextNodeLabel(graph.nodes, 'G') : '1'
     };
 
     const next: SFGGraph = {
@@ -498,21 +567,6 @@ export default function App() {
     const laidOut = autoLayoutGraph(graph);
     commitGraph(laidOut, activePresetId);
     setStatusMessage('Auto-arranged nodes respecting linear flags');
-    window.requestAnimationFrame(() => canvasRef.current?.fitView());
-  };
-
-  const handleClearGraph = () => {
-    const minimal: SFGGraph = {
-      nodes: [
-        { id: 'nR', label: 'R', x: 140, y: 260, role: 'input', linear: true },
-        { id: 'nY', label: 'Y', x: 560, y: 260, role: 'output', linear: true }
-      ],
-      edges: [{ id: 'e1', source: 'nR', target: 'nY', gain: 'G1' }]
-    };
-    commitGraph(minimal);
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
-    setStatusMessage('Reset to minimal R → Y diagram');
     window.requestAnimationFrame(() => canvasRef.current?.fitView());
   };
 
@@ -732,6 +786,7 @@ export default function App() {
         presets={PRESETS}
         activePresetId={activePresetId}
         onSelectPreset={handleSelectPreset}
+        onNewBlank={handleNewBlank}
         canUndo={canUndo}
         canRedo={canRedo}
         onUndo={undo}
@@ -776,11 +831,14 @@ export default function App() {
               if (id) setSelectedNodeId(null);
             }}
             onCommitNodesMove={(nodes) => commitGraph({ ...graph, nodes })}
-            onAddNode={handleAddNode}
+            onAddAtCanvas={handleAddAtCanvas}
             onSplitEdge={handleSplitEdge}
             onAddEdge={handleAddEdge}
             onUpdateEdgeGain={handleUpdateEdgeGain}
             onFlipEdgeSign={handleFlipEdgeSign}
+            onToggleWireOrBlock={handleToggleWireOrBlock}
+            onExpandNodeToBlock={handleExpandNodeToBlock}
+            onLoadStarterExample={() => handleSelectPreset(PRESETS[0].id)}
             onResetEdgeAutoRoute={handleResetEdgeAutoRoute}
             onUpdateEdgeCurveLive={handleUpdateEdgeCurveLive}
             onCommitEdgeCurve={handleCommitEdgeCurve}
@@ -903,7 +961,12 @@ export default function App() {
                 selectedEdge={selectedEdge}
                 onUpdateNode={handleUpdateNode}
                 onDeleteNode={handleDeleteNode}
+                onExpandNodeToBlock={handleExpandNodeToBlock}
+                onSwapInputOutput={handleSwapInputOutput}
                 onUpdateEdgeGain={handleUpdateEdgeGain}
+                onRewireEdge={handleRewireEdge}
+                onToggleWireOrBlock={handleToggleWireOrBlock}
+                onCollapseBlockToNode={handleCollapseBlockToNode}
                 onFlipEdgeSign={handleFlipEdgeSign}
                 onUpdateEdgeCurve={(edgeId, curveOffset) => {
                   const nextEdges = graph.edges.map((e) =>
@@ -916,7 +979,9 @@ export default function App() {
                 onAutoDetectSpine={handleAutoDetectSpine}
                 onReverseEdge={handleReverseEdge}
                 onDeleteEdge={handleDeleteEdge}
-                onClearGraph={handleClearGraph}
+                onQuickSpawnBlock={() => handleSpawnBlockAt(360, 260)}
+                onQuickSpawnNode={() => handleSpawnNodeAt(360, 260)}
+                onNewBlank={handleNewBlank}
               />
             )}
 

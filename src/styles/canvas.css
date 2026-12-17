@@ -655,3 +655,47 @@
     font-size: 11.5px;
   }
 }
+
+.empty-canvas-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.empty-canvas-card {
+  pointer-events: auto;
+  max-width: 380px;
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-pill);
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(8px);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.empty-canvas-card h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.empty-canvas-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.empty-canvas-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 2px;
+}
