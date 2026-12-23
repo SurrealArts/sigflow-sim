@@ -1,6 +1,6 @@
 # SigFlow Sim
 
-Interactive Signal Flow Graph (SFG) and Block Diagram editor with two symbolic control-systems solvers (As of v1.0.1):
+Interactive Signal Flow Graph (SFG) and Block Diagram editor with two symbolic control-systems solvers (As of v1.0.2):
 1. **Step-by-Step Reduction** using classical block diagram axioms & theorems (Series, Parallel, Self-Loop Elimination, Canonical Feedback, Move Pickoff/Summing Point, Star-Mesh Node Substitution, Dead-Branch Pruning, Source Isolation).
 2. **Interactive Mason's Gain Formula** step-by-step solver ($P_k$, loops $L_m$, non-touching combinations, determinant $\Delta$, cofactors $\Delta_k$, and final simplified transfer function) with live diagram illumination.
 
